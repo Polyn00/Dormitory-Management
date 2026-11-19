@@ -1,0 +1,907 @@
+
+/* =========================================
+   DORMEASE ADMIN DASHBOARD
+   DARK DESIGN + GREEN ACCENT
+========================================= */
+
+:root {
+    --bg: #111613;
+    --surface: #1b211d;
+    --surface-light: #242c26;
+    --border: #303a32;
+
+    --accent: #3f8f2f;
+    --accent-light: #83c567;
+    --accent-dark: #2d6724;
+
+    --text: #f1f5f1;
+    --text-muted: #9ca89e;
+
+    --warning: #d6a84d;
+    --danger: #d85c5c;
+
+    --radius: 16px;
+}
+
+/* =========================================
+   GENERAL
+========================================= */
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+}
+
+a {
+    color: inherit;
+    text-decoration: none;
+}
+
+.app-container {
+    min-height: 100vh;
+    background: var(--bg);
+}
+
+/* =========================================
+   MAIN CONTENT
+========================================= */
+
+.main-content {
+    width: 100%;
+    min-height: 100vh;
+    padding: 30px 35px;
+    background: var(--bg);
+}
+
+/* =========================================
+   TOPBAR
+========================================= */
+
+.topbar {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+
+    padding: 22px 25px;
+    margin-bottom: 30px;
+
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+
+    color: var(--text);
+}
+
+/* =========================================
+   HAMBURGER
+========================================= */
+
+.hamburger-btn {
+    width: 46px;
+    height: 46px;
+    flex-shrink: 0;
+
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+
+    background: var(--accent);
+    border: none;
+    border-radius: 12px;
+
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+
+.hamburger-btn:hover {
+    background: var(--accent-dark);
+}
+
+.hamburger-btn span {
+    width: 21px;
+    height: 2px;
+    background: white;
+    border-radius: 5px;
+}
+
+/* =========================================
+   PAGE HEADING
+========================================= */
+
+.page-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.page-heading h1 {
+    margin: 0;
+    color: var(--text);
+    font-size: 26px;
+    font-weight: 700;
+}
+
+.page-heading p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+/* =========================================
+   ADMINISTRATOR
+========================================= */
+
+.admin-indicator {
+    margin-left: auto;
+
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 7px;
+}
+
+.admin-heading {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+
+    color: var(--accent-light);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+.admin-icon {
+    width: 25px;
+    height: 25px;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    background: var(--accent);
+    color: white;
+    border-radius: 50%;
+}
+
+.admin-subtitle {
+    color: var(--text-muted);
+    font-size: 10px;
+    letter-spacing: 0.5px;
+}
+
+
+/* =========================================
+   SLIDE MENU - HIDDEN BY DEFAULT
+========================================= */
+
+.slide-menu {
+    position: fixed;
+
+    top: 0;
+    left: 0;
+
+    width: 280px;
+    height: 100vh;
+
+    background: #101411;
+    color: #ffffff;
+
+    z-index: 1001;
+
+    transform: translateX(-100%);
+
+    visibility: hidden;
+    pointer-events: none;
+
+    transition:
+        transform 0.3s ease,
+        visibility 0.3s ease;
+}
+
+/* SHOW MENU ONLY WHEN CLICKED */
+
+.slide-menu.active {
+    transform: translateX(0);
+
+    visibility: visible;
+    pointer-events: auto;
+}
+
+/* =========================================
+   OVERLAY - HIDDEN BY DEFAULT
+========================================= */
+
+.menu-overlay {
+    position: fixed;
+
+    inset: 0;
+
+    background: rgba(0, 0, 0, 0.6);
+
+    z-index: 1000;
+
+    opacity: 0;
+    visibility: hidden;
+
+    pointer-events: none;
+
+    transition:
+        opacity 0.3s ease,
+        visibility 0.3s ease;
+}
+
+/* SHOW OVERLAY WHEN MENU OPENS */
+
+.menu-overlay.active {
+    opacity: 1;
+    visibility: visible;
+
+    pointer-events: auto;
+}
+
+
+/* =========================================
+   DASHBOARD LAYOUT
+========================================= */
+
+.layout {
+    display: grid;
+
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+
+    grid-template-areas:
+        "cards cards cards cards cards cards cards cards cards cards cards cards"
+        "chart chart chart chart chart chart chart chart payment payment payment payment"
+        "table table table table table table table table revenue revenue revenue revenue";
+
+    gap: 24px;
+}
+
+/* =========================================
+   WELCOME SECTION
+========================================= */
+
+.welcome-section {
+    grid-column: 1 / -1;
+
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+
+    padding: 28px;
+
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+
+.welcome-label {
+    color: var(--accent-light);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+}
+
+.welcome-content h2 {
+    margin: 12px 0 8px;
+
+    color: var(--text);
+    font-size: 25px;
+}
+
+.welcome-content p {
+    margin: 0;
+
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.welcome-icon {
+    width: 60px;
+    height: 60px;
+    flex-shrink: 0;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    background: rgba(63, 143, 47, 0.15);
+    border: 1px solid rgba(131, 197, 103, 0.2);
+    border-radius: 16px;
+
+    color: var(--accent-light);
+    font-size: 32px;
+}
+
+/* =========================================
+   STATISTICS
+========================================= */
+
+.area-cards {
+    grid-area: cards;
+}
+
+.cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+}
+
+.card {
+    min-width: 0;
+
+    display: flex;
+    align-items: center;
+    gap: 18px;
+
+    padding: 24px;
+
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+
+    transition:
+        transform 0.2s ease,
+        border-color 0.2s ease;
+}
+
+.card:hover {
+    transform: translateY(-3px);
+    border-color: var(--accent);
+}
+
+.card-icon {
+    width: 48px;
+    height: 48px;
+    flex-shrink: 0;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    background: rgba(63, 143, 47, 0.15);
+    color: var(--accent-light);
+
+    border-radius: 13px;
+}
+
+.card-info {
+    min-width: 0;
+}
+
+.card-info p {
+    margin: 0 0 10px;
+
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.card-info h2 {
+    margin: 0;
+
+    color: var(--text);
+    font-size: 27px;
+    font-weight: 700;
+}
+
+/* =========================================
+   PANELS
+========================================= */
+
+.panel {
+    min-width: 0;
+
+    padding: 25px;
+
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+
+.panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 15px;
+
+    margin-bottom: 25px;
+}
+
+.panel-head h2 {
+    margin: 0;
+
+    color: var(--text);
+    font-size: 18px;
+    font-weight: 700;
+}
+
+.panel-head p {
+    margin: 7px 0 0;
+
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+/* =========================================
+   PANEL AREAS
+========================================= */
+
+.area-chart {
+    grid-area: chart;
+}
+
+.area-payment {
+    grid-area: payment;
+}
+
+.area-table {
+    grid-area: table;
+}
+
+.area-revenue {
+    grid-area: revenue;
+}
+
+/* =========================================
+   LEGEND
+========================================= */
+
+.legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 15px;
+}
+
+.legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.dot {
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+
+    display: inline-block;
+
+    border-radius: 50%;
+}
+
+.dot.joined {
+    background: var(--accent);
+}
+
+.dot.left {
+    background: var(--text-muted);
+}
+
+/* =========================================
+   CHART
+========================================= */
+
+.chart {
+    display: flex;
+    gap: 15px;
+
+    height: 230px;
+}
+
+.chart-y {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+
+    padding-bottom: 28px;
+
+    color: var(--text-muted);
+    font-size: 10px;
+}
+
+.chart-plot {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+
+.chart-plot::before {
+    content: "";
+
+    position: absolute;
+    inset: 0 0 28px;
+
+    background: repeating-linear-gradient(
+        to bottom,
+        transparent 0,
+        transparent calc(20% - 1px),
+        var(--border) calc(20% - 1px),
+        var(--border) 20%
+    );
+
+    pointer-events: none;
+}
+
+.chart-bars {
+    position: absolute;
+    inset: 0 0 28px;
+
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    gap: 10px;
+}
+
+.chart-group {
+    flex: 1;
+    min-width: 0;
+
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 5px;
+}
+
+.chart-bar {
+    width: 12px;
+    max-width: 45%;
+    min-height: 0;
+
+    border-radius: 5px 5px 0 0;
+}
+
+.chart-bar.joined {
+    background: var(--accent);
+}
+
+.chart-bar.left {
+    background: #657166;
+}
+
+.chart-x {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+
+    display: flex;
+    justify-content: space-around;
+    gap: 5px;
+}
+
+.chart-x span {
+    color: var(--text-muted);
+    font-size: 10px;
+}
+
+/* =========================================
+   EMPTY MESSAGE
+========================================= */
+
+.empty {
+    padding: 20px 10px;
+
+    color: var(--text-muted);
+    text-align: center;
+    font-size: 12px;
+}
+
+/* =========================================
+   PAYMENT DONUT
+========================================= */
+
+.donut-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    padding: 10px 0 25px;
+}
+
+.donut {
+    width: 165px;
+    height: 165px;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    background: conic-gradient(
+        var(--accent) 0deg 0deg,
+        var(--surface-light) 0deg 360deg
+    );
+
+    border-radius: 50%;
+}
+
+.donut b {
+    width: 125px;
+    height: 125px;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    background: var(--surface);
+    border-radius: 50%;
+
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 500;
+    text-align: center;
+    line-height: 1.6;
+}
+
+/* =========================================
+   TABLE
+========================================= */
+
+.table-container {
+    width: 100%;
+    overflow-x: auto;
+
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    white-space: nowrap;
+}
+
+thead {
+    background: var(--surface-light);
+}
+
+th {
+    padding: 16px 18px;
+
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 700;
+    text-align: left;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+
+    border-bottom: 1px solid var(--border);
+}
+
+td {
+    padding: 17px 18px;
+
+    color: var(--text);
+    font-size: 12px;
+
+    border-bottom: 1px solid var(--border);
+}
+
+tbody tr:last-child td {
+    border-bottom: none;
+}
+
+tbody tr:hover {
+    background: var(--surface-light);
+}
+
+/* =========================================
+   STUDENT STATUS
+========================================= */
+
+.status-badge {
+    display: inline-flex;
+    align-items: center;
+
+    padding: 6px 10px;
+
+    background: rgba(63, 143, 47, 0.15);
+    color: var(--accent-light);
+
+    border-radius: 20px;
+
+    font-size: 10px;
+    font-weight: 600;
+}
+
+/* =========================================
+   REVENUE GAUGE
+========================================= */
+
+.gauge {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    padding-top: 10px;
+}
+
+.gauge svg {
+    max-width: 100%;
+    height: auto;
+}
+
+.total {
+    margin-top: 5px;
+
+    color: var(--text);
+    font-size: 30px;
+    font-weight: 700;
+    text-align: center;
+}
+
+.total-label {
+    margin: 7px 0 22px;
+
+    color: var(--text-muted);
+    font-size: 12px;
+    text-align: center;
+}
+
+/* =========================================
+   RESPONSIVE - TABLET
+========================================= */
+
+@media (max-width: 1100px) {
+
+    .layout {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+
+        grid-template-areas:
+            "cards cards cards cards cards cards"
+            "chart chart chart chart chart chart"
+            "payment payment payment revenue revenue revenue"
+            "table table table table table table";
+    }
+
+    .cards {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+}
+
+/* =========================================
+   RESPONSIVE - MOBILE
+========================================= */
+
+@media (max-width: 650px) {
+
+    .main-content {
+        padding: 18px;
+    }
+
+    .topbar {
+        gap: 13px;
+        padding: 17px;
+        margin-bottom: 24px;
+    }
+
+    .page-heading h1 {
+        font-size: 20px;
+    }
+
+    .page-heading p {
+        font-size: 11px;
+    }
+
+    .admin-indicator {
+        display: none;
+    }
+
+    .layout {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+    }
+
+    .welcome-section {
+        padding: 22px;
+    }
+
+    .welcome-content h2 {
+        font-size: 21px;
+    }
+
+    .welcome-content p {
+        font-size: 12px;
+    }
+
+    .welcome-icon {
+        width: 48px;
+        height: 48px;
+        font-size: 26px;
+    }
+
+    .cards {
+        grid-template-columns: 1fr;
+        gap: 14px;
+    }
+
+    .card {
+        padding: 20px;
+    }
+
+    .panel {
+        padding: 18px;
+    }
+
+    .panel-head h2 {
+        font-size: 16px;
+    }
+
+    .panel-head {
+        flex-wrap: wrap;
+    }
+
+    .chart {
+        height: 210px;
+    }
+
+    .donut {
+        width: 145px;
+        height: 145px;
+    }
+
+    .donut b {
+        width: 110px;
+        height: 110px;
+    }
+
+}
+
+/* =========================================
+   SMALL MOBILE
+========================================= */
+
+@media (max-width: 400px) {
+
+    .main-content {
+        padding: 12px;
+    }
+
+    .topbar {
+        padding: 13px;
+        gap: 10px;
+    }
+
+    .hamburger-btn {
+        width: 40px;
+        height: 40px;
+    }
+
+    .page-heading h1 {
+        font-size: 18px;
+    }
+
+    .slide-menu {
+        width: 260px;
+    }
+
+    .welcome-section {
+        padding: 17px;
+    }
+
+    .welcome-content h2 {
+        font-size: 18px;
+    }
+
+    .welcome-icon {
+        display: none;
+    }
+
+}
+
