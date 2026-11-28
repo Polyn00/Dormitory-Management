@@ -2,6 +2,11 @@
 <?php
 require_once __DIR__ . '/../partials/session.php';
 require_once __DIR__ . '/../partials/icons.php';
+require_once __DIR__ . '/../models/database.php';
+require_once __DIR__ . '/../models/room.php';
+require_once __DIR__ . '/../models/booking.php';
+require_once __DIR__ . '/../models/payment.php';
+require_once __DIR__ . '/../models/student.php';
 
 require_login('admin');
 
@@ -30,32 +35,40 @@ $stats = [
     ],
 ];
 
+$roomStats = Room::getStats(Database::connect());
+$stats[0]['value'] = $roomStats['vacant_beds'] . ' / ' . $roomStats['total_beds'];
+$studentStats = Student::getStats(Database::connect());
+$stats[2]['value'] = $studentStats['total_students'];
+$bookingStats = Booking::getStats(Database::connect());
+$stats[1]['value'] = $bookingStats['pending_requests'];
+$paymentStats = Payment::getStats(Database::connect());
+$totalCollected = (float) $paymentStats['total_collected'];
+$paidCount = (int) $paymentStats['paid_payments'];
+$unpaidCount = (int) $paymentStats['pending_payments'] + (int) $paymentStats['overdue_payments'];
+$paidAngle = (int) $paymentStats['total_payments'] > 0
+    ? ($paidCount / (int) $paymentStats['total_payments']) * 360
+    : 0;
+$collectionProgress = (float) $paymentStats['total_recorded_amount'] > 0
+    ? ($totalCollected / (float) $paymentStats['total_recorded_amount']) * 252
+    : 0;
+
 $chartScale = [25, 20, 15, 10, 5, 0];
 $chartMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug'];
 
 $recentStudents = [];
-$totalCollected = 0;
 
 /* =========================================
    PAGE SETTINGS
 ========================================= */
 
-$pageTitle  = 'Dashboard';
+$pageTitle  = 'Admin';
+$pageSubtitle = 'Dashboard';
 $activePage = 'dashboard';
 $extraCss   = 'dashboard.css';
 
 include __DIR__ . '/../partials/header.php';
 ?>
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
-    <link rel="stylesheet" href="/dormitorysystem/public/css/dashboard.css">
-</head>
-<body>
     <!-- =====================================
      DASHBOARD CONTENT
 ====================================== -->
@@ -149,20 +162,22 @@ include __DIR__ . '/../partials/header.php';
         </div>
 
         <div class="donut-wrap">
-            <div class="donut">
-                <b>No payments<br>yet</b>
+            <div class="donut<?= (int) $paymentStats['total_payments'] === 0 ? ' empty' : '' ?>" style="--paid-angle: <?= number_format($paidAngle, 2, '.', '') ?>deg;">
+                <b><?= (int) $paymentStats['total_payments'] === 0
+                    ? 'No payments<br>yet'
+                    : 'Paid ' . number_format($paidCount) . '<br>Unpaid ' . number_format($unpaidCount) ?></b>
             </div>
         </div>
 
         <div class="legend">
             <span>
                 <i class="dot joined"></i>
-                Paid
+                Paid (<?= number_format($paidCount) ?>)
             </span>
 
             <span>
                 <i class="dot left"></i>
-                Unpaid
+                Unpaid (<?= number_format($unpaidCount) ?>)
             </span>
         </div>
 
@@ -178,41 +193,43 @@ include __DIR__ . '/../partials/header.php';
             </div>
         </div>
 
-        <table>
-            <thead>
-                <tr>
-                    <th>Name</th>
-                    <th>Room no.</th>
-                    <th>Date joined</th>
-                    <th>Status</th>
-                </tr>
-            </thead>
-
-            <tbody>
-
-                <?php if (empty($recentStudents)): ?>
-
+        <div class="table-container">
+            <table>
+                <thead>
                     <tr>
-                        <td colspan="4" class="empty">
-                            No students yet. They will appear here once you register them.
-                        </td>
+                        <th>Name</th>
+                        <th>Room no.</th>
+                        <th>Date joined</th>
+                        <th>Status</th>
                     </tr>
+                </thead>
 
-                <?php else: ?>
+                <tbody>
 
-                    <?php foreach ($recentStudents as $student): ?>
+                    <?php if (empty($recentStudents)): ?>
+
                         <tr>
-                            <td><?= htmlspecialchars($student['name']) ?></td>
-                            <td><?= htmlspecialchars($student['room_no']) ?></td>
-                            <td><?= htmlspecialchars($student['date_joined']) ?></td>
-                            <td><?= htmlspecialchars($student['status']) ?></td>
+                            <td colspan="4" class="empty">
+                                No students yet. They will appear here once you register them.
+                            </td>
                         </tr>
-                    <?php endforeach; ?>
 
-                <?php endif; ?>
+                    <?php else: ?>
 
-            </tbody>
-        </table>
+                        <?php foreach ($recentStudents as $student): ?>
+                            <tr>
+                                <td><?= htmlspecialchars($student['name']) ?></td>
+                                <td><?= htmlspecialchars($student['room_no']) ?></td>
+                                <td><?= htmlspecialchars($student['date_joined']) ?></td>
+                                <td><?= htmlspecialchars($student['status']) ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+
+                    <?php endif; ?>
+
+                </tbody>
+            </table>
+        </div>
 
     </section>
 
@@ -242,7 +259,7 @@ include __DIR__ . '/../partials/header.php';
                     stroke="#38bdf8"
                     stroke-width="15"
                     stroke-linecap="round"
-                    stroke-dasharray="0 252"
+                    stroke-dasharray="<?= number_format($collectionProgress, 2, '.', '') ?> 252"
                 />
             </svg>
         </div>

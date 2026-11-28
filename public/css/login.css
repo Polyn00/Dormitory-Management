@@ -1,4 +1,3 @@
-
 * {
     box-sizing: border-box;
 }
@@ -6,297 +5,198 @@
 :root {
     --green: #397c45;
     --green-dark: #194b35;
-    --green-light: #dcebd7;
     --ink: #17251e;
-    --muted: #758078;
+    --muted: #526159;
     --field: #f3f5f3;
 }
 
 body {
     margin: 0;
     min-height: 100vh;
+    min-height: 100svh;
     display: grid;
     place-items: center;
-    padding: 24px;
-    font-family: "Segoe UI", Arial, sans-serif;
+    padding: clamp(1rem, 4vw, 3rem);
+    background: linear-gradient(130deg, #edf4ea, #c6ddc1);
     color: var(--ink);
-
-    background: linear-gradient(
-        125deg,
-        #e8eee5 0%,
-        #b5d3a5 45%,
-        #315b36 100%
-    );
+    font-family: "Segoe UI", Arial, sans-serif;
 }
 
-/* Main login card */
-
-.shell {
-    width: 100%;
-    max-width: 1120px;
-    min-height: 620px;
-
+.login-card {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-    padding: 12px;
-
+    grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+    grid-template-areas: "welcome form";
+    width: min(100%, 1000px);
+    min-height: 34rem;
+    border: 1px solid #dce6de;
+    overflow: hidden;
     background: #fff;
-    border-radius: 24px;
-
-    box-shadow: 0 25px 65px rgba(20, 50, 30, .22);
+    border-radius: 1.25rem;
+    box-shadow: 0 1.25rem 3rem rgba(13, 42, 25, .14);
 }
-
-/* Left panel */
 
 .hero {
-    position: relative;
+    grid-area: welcome;
     display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    padding: 35px;
-    border-radius: 16px;
-    overflow: hidden;
-    color: white;
-
+    align-items: flex-end;
+    padding: clamp(1.5rem, 4vw, 3rem);
     background:
-        linear-gradient(
-            to bottom,
-            rgba(0, 0, 0, 0.30) 0%,
-            transparent 35%,
-            rgba(0, 0, 0, 0.75) 100%
-        ),
-        url("/domitorysystem/public/images/dorm.jfif");
-
-    background-position: center;
-    background-size: cover;
-    background-repeat: no-repeat;
+        linear-gradient(180deg, rgba(10, 43, 28, .18), rgba(10, 43, 28, .28) 45%, rgba(10, 43, 28, .82)),
+        url("../images/dorm.jfif") center / cover no-repeat,
+        var(--green-dark);
+    color: #fff;
 }
-
-/* Branding */
 
 .brand {
     display: flex;
     align-items: center;
-    gap: 12px;
-    position: relative;
-    z-index: 1;
+    gap: .625rem;
+    font-size: clamp(1.15rem, 2vw, 1.65rem);
+    font-weight: 700;
+    line-height: 1.25;
 }
 
 .brand svg {
-    width: 43px;
-    height: 43px;
-    color: white;
+    flex: none;
+    width: 2.5rem;
 }
 
-.brand h3 {
-    margin: 0;
-    font-size: 1.35rem;
-    letter-spacing: .5px;
+.panel h1 {
+    margin: 0 0 1.75rem;
+    font: 600 clamp(2rem, 3.75vw, 3.25rem) / 1.12 Georgia, serif;
+    color: var(--green-dark);
 }
-
-.brand span {
-    font-size: .78rem;
-    opacity: .85;
-}
-
-/* Hero text */
-
-.hero-text {
-    margin-top: auto;
-    position: relative;
-    z-index: 1;
-    max-width: 430px;
-}
-
-.hero h2 {
-    margin: 0 0 12px;
-    font-family: Georgia, serif;
-    font-size: clamp(2rem, 3vw, 2.8rem);
-    line-height: 1.13;
-    font-weight: 600;
-}
-
-.hero p {
-    margin: 0;
-    max-width: 32ch;
-    font-size: .95rem;
-    line-height: 1.6;
-    opacity: .9;
-}
-
-/* Right panel */
 
 .panel {
+    grid-area: form;
     display: grid;
     place-items: center;
-    padding: 35px;
+    padding: clamp(1.5rem, 4vw, 2.5rem);
+    background: #fff;
+}
+
+.panel-content {
+    width: 100%;
+}
+
+.home-link {
+    display: inline-block;
+    margin-top: 1.25rem;
+    color: var(--green-dark);
+    font-size: .875rem;
+    font-weight: 600;
+    text-underline-offset: .2em;
 }
 
 .form {
-    width: 100%;
-    max-width: 365px;
     display: flex;
     flex-direction: column;
 }
 
-/* Logo */
-
-.logo {
-    width: 52px;
-    height: 52px;
-    margin: 0 auto 22px;
-}
-
-/* Heading */
-
-.form h1 {
-    margin: 0;
-    text-align: center;
-    font-family: Georgia, serif;
-    font-size: 2.3rem;
-    font-weight: 600;
-    color: var(--green-dark);
-}
-
-.sub {
-    margin: 9px 0 30px;
-    text-align: center;
+.form label {
+    margin-bottom: .375rem;
     font-size: .9rem;
-    line-height: 1.5;
-    color: var(--muted);
-}
-
-/* Input fields */
-
-label {
-    margin: 0 0 7px;
     font-weight: 600;
-    font-size: .9rem;
 }
 
-input {
+.form input {
     width: 100%;
-    padding: 14px 15px;
-    margin-bottom: 19px;
-
-    border: 1px solid transparent;
-    border-radius: 9px;
+    margin-bottom: 1rem;
+    padding: .75rem;
+    border: 1px solid #dce6de;
+    border-radius: 8px;
     background: var(--field);
-
-    font-size: .95rem;
-    font-family: inherit;
-    transition: .2s;
+    color: var(--ink);
+    font: inherit;
 }
 
-input:focus {
-    outline: none;
-    border-color: var(--green);
-    background: white;
-    box-shadow: 0 0 0 3px rgba(57, 124, 69, .10);
+.form input:focus {
+    outline: 2px solid var(--green);
+    outline-offset: 1px;
+    background: #fff;
 }
-
-/* Password */
 
 .pw {
     position: relative;
 }
 
 .pw input {
-    padding-right: 46px;
+    padding-right: 3rem;
 }
 
 .eye {
     position: absolute;
-    right: 8px;
-    top: 6px;
-
-    width: 34px;
-    height: 34px;
-
+    top: 0;
+    right: .25rem;
+    width: 2.5rem;
+    height: 2.75rem;
     display: grid;
     place-items: center;
-
     border: 0;
+    border-radius: 6px;
     background: none;
     color: var(--muted);
     cursor: pointer;
-    border-radius: 6px;
 }
 
 .eye:hover {
     color: var(--green);
 }
 
-/* Help text */
-
-.help {
-    margin: 0 0 22px;
-    font-size: .82rem;
-    line-height: 1.5;
-    color: var(--muted);
-}
-
-/* Login button */
-
 .btn {
-    padding: 14px;
+    width: 100%;
+    padding: .875rem 1rem;
     border: 0;
-    border-radius: 9px;
-
+    border-radius: 8px;
     background: var(--green-dark);
-    color: white;
-
-    font-size: 1rem;
-    font-weight: 600;
+    color: #fff;
+    font: 600 .95rem / 1.2 "Segoe UI", Arial, sans-serif;
     cursor: pointer;
-
-    transition: .2s;
 }
 
 .btn:hover {
-    background: var(--green);
-    transform: translateY(-1px);
+    background: #103b28;
 }
 
-.btn:focus-visible {
-    outline: 3px solid var(--green);
-    outline-offset: 3px;
+.home-link:focus-visible,
+.btn:focus-visible,
+.eye:focus-visible {
+    outline: 2px solid var(--green);
+    outline-offset: 2px;
 }
-
-/* Login error */
 
 .error {
-    margin: 0 0 16px;
-    padding: 11px 13px;
+    margin: 0 0 1rem;
+    padding: .625rem .75rem;
     border-radius: 8px;
     background: #fdecea;
     color: #b3261e;
-    font-size: .85rem;
+    font-size: .875rem;
 }
 
-/* Mobile */
-
 @media (max-width: 760px) {
-    body {
-        padding: 15px;
-    }
-
-    .shell {
-        grid-template-columns: 1fr;
+    .login-card {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "welcome" "form";
+        max-width: 27rem;
         min-height: 0;
     }
 
     .hero {
-        min-height: 230px;
-        padding: 25px;
-    }
-
-    .hero h2 {
-        font-size: 1.8rem;
+        padding: 1.5rem 1.5rem 0;
+        background: transparent;
+        color: var(--green-dark);
     }
 
     .panel {
-        padding: 25px 18px;
+        padding: 1.125rem 1.5rem 1.5rem;
+    }
+
+    .brand svg {
+        width: 2rem;
+    }
+
+    .panel h1 {
+        margin-bottom: 1.25rem;
     }
 }

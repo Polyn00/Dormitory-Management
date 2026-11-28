@@ -1,0 +1,186 @@
+* {
+    box-sizing: border-box;
+}
+
+:root {
+    --green: #397c45;
+    --green-dark: #194b35;
+    --ink: #17251e;
+    --muted: #526159;
+    --line: #dce6de;
+    --gutter: clamp(1rem, 5vw, 4.5rem);
+    scroll-behavior: smooth;
+}
+
+body {
+    margin: 0;
+    color: var(--ink);
+    background: #fff;
+    font-family: "Segoe UI", Arial, sans-serif;
+}
+
+.site-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: .5rem 1rem;
+    padding: 1rem var(--gutter);
+    background: #fff;
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: .625rem;
+    color: var(--green-dark);
+    font-size: clamp(.9rem, 1.5vw, 1.125rem);
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.brand svg {
+    flex: none;
+    width: clamp(1.875rem, 4vw, 2.625rem);
+}
+
+.site-nav {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0 clamp(.75rem, 2vw, 1.625rem);
+}
+
+.site-nav a {
+    padding-block: .55rem;
+    color: var(--green-dark);
+    font-size: .9375rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.site-nav a:hover {
+    text-decoration: underline;
+    text-underline-offset: .25em;
+}
+
+.button {
+    display: inline-block;
+    padding: .75rem 1.125rem;
+    border-radius: 8px;
+    background: var(--green);
+    color: #fff;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.button:hover {
+    background: var(--green-dark);
+}
+
+a:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 4px;
+}
+
+.header-sign-in {
+    justify-self: end;
+}
+
+.hero {
+    display: flex;
+    align-items: center;
+    min-height: clamp(28rem, 68vh, 42rem);
+    padding: clamp(4rem, 10vw, 8rem) var(--gutter);
+    color: #fff;
+    background:
+        linear-gradient(100deg, rgba(10, 43, 28, .95), rgba(10, 43, 28, .7) 50%, rgba(16, 61, 39, .28)),
+        url("../images/dorm.jfif") center / cover no-repeat,
+        var(--green-dark);
+}
+
+.hero-content {
+    max-width: 46rem;
+}
+
+.hero h1 {
+    margin: 0 0 1.25rem;
+    font: 600 clamp(2.5rem, 5.6vw, 5rem) / 1.08 Georgia, serif;
+    letter-spacing: -.025em;
+}
+
+.hero p {
+    max-width: 48ch;
+    margin: 0;
+    font-size: clamp(1rem, 1.6vw, 1.1875rem);
+    line-height: 1.65;
+}
+
+.features {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 clamp(2rem, 7vw, 6rem);
+    max-width: 80rem;
+    margin-inline: auto;
+    padding: clamp(2rem, 5vw, 4.5rem) var(--gutter);
+}
+
+.features section {
+    padding-block: 1.5rem 2rem;
+    border-top: 1px solid var(--line);
+    scroll-margin-top: 1rem;
+}
+
+.features h2 {
+    margin: 0 0 .625rem;
+    color: var(--green-dark);
+    font: 600 clamp(1.625rem, 3vw, 2.25rem) / 1.2 Georgia, serif;
+}
+
+.features p {
+    max-width: 52ch;
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.65;
+}
+
+@media (max-width: 900px) {
+    .site-header {
+        grid-template-columns: 1fr auto;
+    }
+
+    .site-nav {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        border-top: 1px solid var(--line);
+        padding-top: .375rem;
+    }
+
+    .header-sign-in {
+        grid-column: 2;
+        grid-row: 1;
+    }
+}
+
+@media (max-width: 600px) {
+    .features {
+        grid-template-columns: 1fr;
+    }
+
+    .hero {
+        background-position: center, 60% center;
+        background-image:
+            linear-gradient(100deg, rgba(10, 43, 28, .92), rgba(10, 43, 28, .74)),
+            url("../images/dorm.jfif");
+    }
+
+    .hero h1 br {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        scroll-behavior: auto;
+    }
+}

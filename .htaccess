@@ -1,0 +1,3 @@
+<Files "dormitory_db.sql">
+    Require all denied
+</Files>

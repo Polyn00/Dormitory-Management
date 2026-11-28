@@ -1,11 +1,18 @@
 <?php
-// Sidebar menu. To add a page: add one line here.
-//   'link' => the page file inside warden/   (use null if the page is not built yet)
+// Links are relative to warden/. Use null for sections without an existing page.
 return [
-    'dashboard' => ['label' => 'Dashboard', 'icon' => 'dashboard', 'link' => 'dashboard.php'],
-    'students'  => ['label' => 'Students',  'icon' => 'students',  'link' => 'students.php'],
-    'rooms'     => ['label' => 'Rooms',     'icon' => 'rooms',     'link' => null],
-    'payments'  => ['label' => 'Payments',  'icon' => 'payments',  'link' => null],
-    'visitors'  => ['label' => 'Visitors',  'icon' => 'visitors',  'link' => null],
-    'accounts'  => ['label' => 'Accounts',  'icon' => 'accounts',  'link' => null],
+    'ADMIN' => [
+        'dashboard' => ['label' => 'Dashboard', 'icon' => 'dashboard', 'link' => 'dashboard.php'],
+    ],
+    'MANAGE' => [
+        'rooms'       => ['label' => 'Room Management', 'icon' => 'rooms', 'link' => 'rooms.php'],
+        'students'    => ['label' => 'Student Records', 'icon' => 'students', 'link' => 'students.php'],
+        'bookings'    => ['label' => 'Booking Management', 'icon' => 'bookings', 'link' => 'bookings.php'],
+        'payments'    => ['label' => 'Payment Management', 'icon' => 'payments', 'link' => 'payments.php'],
+        'maintenance' => ['label' => 'Maintenance Requests', 'icon' => 'maintenance', 'link' => 'maintenance.php'],
+    ],
+    'SYSTEM' => [
+        'settings' => ['label' => 'Settings', 'icon' => 'settings', 'link' => 'settings.php'],
+        'logout'   => ['label' => 'Logout', 'icon' => 'logout', 'link' => '../access/logout.php'],
+    ],
 ];
