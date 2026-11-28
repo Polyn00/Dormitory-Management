@@ -1,12 +1,24 @@
 
 <?php
+require_once __DIR__ . '/icons.php';
+
 if (!isset($pageTitle)) {
     $pageTitle = 'Dormitory Management System';
+}
+
+if (!isset($pageSubtitle)) {
+    $pageSubtitle = 'DormEase Management System';
 }
 
 if (!isset($activePage)) {
     $activePage = '';
 }
+
+if (!isset($menuItems)) {
+    $menuItems = require __DIR__ . '/../settings/menu.php';
+}
+$navigationLabel = $navigationLabel ?? 'Administrator navigation';
+$userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
 ?>
 
 <!DOCTYPE html>
@@ -22,105 +34,78 @@ if (!isset($activePage)) {
 
     <!-- DASHBOARD CSS -->
     <link rel="stylesheet"
-          href="/dormitorysystem/public/css/dashboard.css">
+          href="/dormitorysystem/public/css/dashboard.css?v=<?= filemtime(__DIR__ . '/../public/css/dashboard.css') ?>">
 </head>
 
 <body>
 
 <div class="app-container">
 
-    <!-- MENU OVERLAY -->
-    <div class="menu-overlay" id="menuOverlay"></div>
-
-    <!-- SLIDING MENU -->
-    <nav class="slide-menu" id="slideMenu">
-
-        <div class="slide-menu-header">
-
-            <h2>DormEase</h2>
-
-            <button
-                class="close-menu"
-                id="closeMenu"
-                type="button"
-                aria-label="Close menu">
-
-                &times;
-
-            </button>
-
-        </div>
-
-        <div class="menu-links">
-
-            <a href="/dormitorysystem/warden/dashboard.php">
-                Dashboard
-            </a>
-
-            <a href="/dormitorysystem/warden/rooms/index.php">
-                Rooms
-            </a>
-
-            <a href="/dormitorysystem/warden/payments/index.php">
-                Payments
-            </a>
-
-            <a href="/dormitorysystem/warden/students/index.php">
-                Students Records
-            </a>
-
-            <a href="/dormitorysystem/warden/bookings/index.php">
-                Booking
-            </a>
-
-        </div>
-
-    </nav>
-
-    <!-- MAIN CONTENT -->
-    <main class="main-content">
-
-        <!-- TOPBAR -->
-        <header class="topbar">
-
-            <!-- HAMBURGER -->
+    <header class="topbar">
+        <div class="topbar-brand-group">
             <button
                 class="hamburger-btn"
                 id="hamburgerBtn"
                 type="button"
                 aria-expanded="false"
-                aria-label="Open menu">
-
+                aria-label="Open menu"
+                aria-controls="slideMenu">
                 <span></span>
                 <span></span>
                 <span></span>
-
             </button>
 
-            <!-- PAGE TITLE -->
-            <div class="page-heading">
-
-                <h1><?= htmlspecialchars($pageTitle) ?></h1>
-
-                <p>DormEase Management System</p>
-
+            <div class="topbar-brand">
+                <strong>DormEase</strong>
+                <span>Dormitory Management System</span>
             </div>
 
-            <!-- ADMIN INDICATOR -->
-            <div class="admin-indicator">
+            <div class="admin-indicator" aria-label="<?= htmlspecialchars($userBadgeLabel, ENT_QUOTES, 'UTF-8') ?>">
+                <span class="admin-icon">✓</span>
+                <span class="admin-label"><?= htmlspecialchars($userBadgeLabel, ENT_QUOTES, 'UTF-8') ?></span>
+            </div>
+        </div>
+    </header>
 
-                <div class="admin-heading">
+    <div class="workspace-shell">
 
-                    <span class="admin-icon">✓</span>
+    <!-- EXPANDABLE MENU -->
+    <nav class="slide-menu" id="slideMenu" aria-label="<?= htmlspecialchars($navigationLabel, ENT_QUOTES, 'UTF-8') ?>" aria-hidden="true">
 
-                    <span>ADMINISTRATOR</span>
-
+        <div class="menu-links">
+            <?php foreach ($menuItems as $section => $items): ?>
+                <div class="menu-section">
+                    <h2 class="menu-section-title"><?= htmlspecialchars($section, ENT_QUOTES, 'UTF-8') ?></h2>
+                    <div class="menu-section-items">
+                        <?php foreach ($items as $key => $item): ?>
+                            <?php
+                            $isActive = $activePage === $key;
+                            $className = 'menu-link' . ($isActive ? ' active' : '');
+                            ?>
+                            <?php if ($item['link'] !== null): ?>
+                                <a
+                                    class="<?= $className ?>"
+                                    href="<?= htmlspecialchars($item['link'], ENT_QUOTES, 'UTF-8') ?>"
+                                    <?= $isActive ? 'aria-current="page"' : '' ?>>
+                                    <?= icon($item['icon']) ?>
+                                    <span><?= htmlspecialchars($item['label'], ENT_QUOTES, 'UTF-8') ?></span>
+                                </a>
+                            <?php else: ?>
+                                <span class="<?= $className ?> unavailable" aria-disabled="true" title="This section is not available yet">
+                                    <?= icon($item['icon']) ?>
+                                    <span><?= htmlspecialchars($item['label'], ENT_QUOTES, 'UTF-8') ?></span>
+                                </span>
+                            <?php endif; ?>
+                        <?php endforeach; ?>
+                    </div>
                 </div>
+            <?php endforeach; ?>
+        </div>
 
-                <span class="admin-subtitle">
-                    DORMEASE MANAGEMENT
-                </span>
+    </nav>
 
-            </div>
-
-        </header>
+    <main class="main-content">
+        <div class="page-heading">
+            <h1><?= htmlspecialchars($pageTitle) ?></h1>
+            <p><?= htmlspecialchars($pageSubtitle) ?></p>
+        </div>
