@@ -62,6 +62,7 @@ $selectedBooking = null;
 $formBooking = [
     'student_id' => '',
     'room_id' => '',
+    'occupancy_type' => '',
     'booking_date' => $currentDate,
     'check_in_date' => '',
     'check_out_date' => '',
@@ -75,6 +76,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $bookingId = $parseId($_POST['booking_id'] ?? 0);
         $studentId = $parseId($_POST['student_id'] ?? 0);
         $roomId = $parseId($_POST['room_id'] ?? 0);
+        $occupancyType = $readString($_POST, 'occupancy_type');
         $bookingDateInput = $readString($_POST, 'booking_date');
         $checkInInput = $readString($_POST, 'check_in_date');
         $checkOutInput = $readString($_POST, 'check_out_date');
@@ -84,6 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $formBooking = [
             'student_id' => (string) $studentId,
             'room_id' => (string) $roomId,
+            'occupancy_type' => $occupancyType,
             'booking_date' => $bookingDateInput,
             'check_in_date' => $checkInInput,
             'check_out_date' => $checkOutInput,
@@ -97,6 +100,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if (!in_array((string) $roomId, $roomIds, true)) {
             $errors[] = 'Select an existing room.';
+        }
+        if (!in_array($occupancyType, Room::occupancyTypes(), true)) {
+            $errors[] = 'Select Private Room or Shared Room.';
         }
         if ($bookingDate === null || $bookingDate > $currentDate) {
             $errors[] = 'Booking date must be a valid date no later than today.';
@@ -120,6 +126,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 Booking::update($connection, $bookingId, [
                     'student_id' => $studentId,
                     'room_id' => $roomId,
+                    'occupancy_type' => $occupancyType,
                     'booking_date' => $bookingDate,
                     'check_in_date' => $checkInDate,
                     'check_out_date' => $checkOutDate,
@@ -201,6 +208,7 @@ if ($panelAction !== '') {
         $formBooking = [
             'student_id' => (string) $selectedBooking['student_id'],
             'room_id' => (string) $selectedBooking['room_id'],
+            'occupancy_type' => (string) ($selectedBooking['occupancy_type'] ?? ''),
             'booking_date' => $selectedBooking['booking_date'],
             'check_in_date' => $selectedBooking['check_in_date'] ?? '',
             'check_out_date' => $selectedBooking['check_out_date'] ?? '',
@@ -306,7 +314,9 @@ include __DIR__ . '/../partials/header.php';
                         <div><dt>Check-in Date</dt><dd><?= htmlspecialchars($selectedBooking['check_in_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Check-out Date</dt><dd><?= htmlspecialchars($selectedBooking['check_out_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Room Capacity</dt><dd><?= number_format((int) $selectedBooking['room_capacity']) ?> beds</dd></div>
-                        <div><dt>Monthly Rent</dt><dd>₱<?= number_format((float) $selectedBooking['monthly_rent'], 2) ?></dd></div>
+                        <div><dt>Occupancy Type</dt><dd><?= htmlspecialchars($selectedBooking['occupancy_type'] ?? 'Needs review', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Full Room Rate</dt><dd>₱<?= number_format((float) ($selectedBooking['room_monthly_rent'] ?? $selectedBooking['monthly_rent']), 2) ?></dd></div>
+                        <div><dt>Student Monthly Rent</dt><dd><?= $selectedBooking['student_monthly_rent'] === null ? 'Needs agreement review' : '₱' . number_format((float) $selectedBooking['student_monthly_rent'], 2) ?></dd></div>
                         <div><dt>Booking Status</dt><dd><span class="booking-status <?= htmlspecialchars($bookingStatusClass, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($selectedBooking['effective_status'], ENT_QUOTES, 'UTF-8') ?></span></dd></div>
                     </dl>
                 </section>
@@ -340,12 +350,28 @@ include __DIR__ . '/../partials/header.php';
                                 <span>Requested Room</span>
                                 <select id="booking-room" name="room_id" required>
                                     <?php foreach ($rooms as $room): ?>
-                                        <option value="<?= (int) $room['room_id'] ?>" <?= $formBooking['room_id'] === (string) $room['room_id'] ? 'selected' : '' ?>>
-                                            Room <?= htmlspecialchars($room['room_number'], ENT_QUOTES, 'UTF-8') ?> · <?= (int) $room['capacity'] ?> beds · <?= htmlspecialchars($room['status'], ENT_QUOTES, 'UTF-8') ?>
+                                        <?php
+                                        $currentBookingBeds = $selectedBooking !== null && (int) $selectedBooking['room_id'] === (int) $room['room_id']
+                                            ? (($selectedBooking['occupancy_type'] ?? '') === 'Private Room' ? 2 : 1)
+                                            : 0;
+                                        $availableForEdit = (int) $room['available_beds'] + $currentBookingBeds;
+                                        ?>
+                                        <option value="<?= (int) $room['room_id'] ?>" data-room-rent="<?= htmlspecialchars((string) $room['monthly_rent'], ENT_QUOTES, 'UTF-8') ?>" data-room-status="<?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?>" data-shared-beds="<?= min(2, $availableForEdit) ?>" data-private-beds="<?= $availableForEdit >= 2 ? '2' : '0' ?>" <?= $formBooking['room_id'] === (string) $room['room_id'] ? 'selected' : '' ?>>
+                                            Room <?= htmlspecialchars($room['room_number'], ENT_QUOTES, 'UTF-8') ?> · <?= min(2, (int) $room['capacity']) ?> beds · <?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?> · ₱<?= number_format((float) $room['monthly_rent'], 2) ?> full room rate
                                         </option>
                                     <?php endforeach; ?>
                                 </select>
                             </label>
+                            <label class="room-field" for="booking-occupancy-type">
+                                <span>Occupancy Type</span>
+                                <select id="booking-occupancy-type" name="occupancy_type" required>
+                                    <option value="">Select occupancy type</option>
+                                    <?php foreach (Room::occupancyTypes() as $occupancyType): ?>
+                                        <option value="<?= htmlspecialchars($occupancyType, ENT_QUOTES, 'UTF-8') ?>" <?= $formBooking['occupancy_type'] === $occupancyType ? 'selected' : '' ?>><?= htmlspecialchars($occupancyType, ENT_QUOTES, 'UTF-8') ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </label>
+                            <p class="room-muted booking-rent-preview" id="booking-rent-preview" aria-live="polite">Choose an occupancy type and room to calculate this student’s monthly rent.</p>
                             <label class="room-field" for="booking-date">
                                 <span>Booking Date</span>
                                 <input id="booking-date" name="booking_date" type="date" max="<?= htmlspecialchars($currentDate, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($formBooking['booking_date'], ENT_QUOTES, 'UTF-8') ?>" required>
@@ -458,6 +484,7 @@ include __DIR__ . '/../partials/header.php';
                         <th>Booking ID</th>
                         <th>Student</th>
                         <th>Room</th>
+                        <th>Occupancy / Rent</th>
                         <th>Booking Date</th>
                         <th>Check-in</th>
                         <th>Check-out</th>
@@ -467,7 +494,7 @@ include __DIR__ . '/../partials/header.php';
                 </thead>
                 <tbody>
                     <?php if ($bookings === []): ?>
-                        <tr><td class="empty" colspan="8">No bookings match your filters.</td></tr>
+                        <tr><td class="empty" colspan="9">No bookings match your filters.</td></tr>
                     <?php else: ?>
                         <?php foreach ($bookings as $booking): ?>
                             <?php
@@ -495,6 +522,7 @@ include __DIR__ . '/../partials/header.php';
                                     <small class="booking-subtext"><?= htmlspecialchars($booking['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></small>
                                 </td>
                                 <td><?= htmlspecialchars($booking['room_number'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($booking['occupancy_type'] ?? 'Needs review', ENT_QUOTES, 'UTF-8') ?><small class="booking-subtext"><?= $booking['student_monthly_rent'] === null ? 'Rent not reviewed' : '₱' . number_format((float) $booking['student_monthly_rent'], 2) . ' / month' ?></small></td>
                                 <td><?= htmlspecialchars($booking['booking_date'], ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($booking['check_in_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($booking['check_out_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>

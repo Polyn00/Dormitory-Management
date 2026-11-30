@@ -105,7 +105,7 @@ $statCards = [
     ['label' => 'Total Requests', 'value' => $maintenanceStats['total_requests'], 'icon' => 'maintenance', 'tone' => 'sky'],
     ['label' => 'Pending Requests', 'value' => $maintenanceStats['pending_requests'], 'icon' => 'requests', 'tone' => 'lime'],
     ['label' => 'In Progress Requests', 'value' => $maintenanceStats['in_progress_requests'], 'icon' => 'maintenance', 'tone' => 'lavender'],
-    ['label' => 'Completed Requests', 'value' => $maintenanceStats['completed_requests'], 'icon' => 'check', 'tone' => 'mint'],
+    ['label' => 'Resolved / Completed Requests', 'value' => $maintenanceStats['completed_requests'], 'icon' => 'check', 'tone' => 'mint'],
 ];
 $pageTitle = 'Maintenance Requests';
 $pageSubtitle = 'Track room maintenance issues and update their status.';
@@ -157,6 +157,9 @@ include __DIR__ . '/../partials/header.php';
                     <div><dt>Request ID</dt><dd>#<?= (int) $selectedRequest['maintenance_id'] ?></dd></div>
                     <div><dt>Room Number</dt><dd><?= htmlspecialchars($selectedRequest['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                     <div><dt>Students Currently Assigned to Room</dt><dd><?= htmlspecialchars($selectedRequest['room_student_names'] !== '' ? $selectedRequest['room_student_names'] : '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                    <div><dt>Submitted By</dt><dd><?= htmlspecialchars($selectedRequest['submitted_by_student'] ?? 'Legacy room request (owner not recorded)', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                    <div><dt>Issue Category</dt><dd><?= htmlspecialchars($selectedRequest['issue_category'] ?? 'Not recorded (legacy)', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                    <div><dt>Issue Title</dt><dd><?= htmlspecialchars($selectedRequest['issue_title'] ?? 'Not recorded (legacy)', ENT_QUOTES, 'UTF-8') ?></dd></div>
                     <div><dt>Date Submitted</dt><dd><?= htmlspecialchars($selectedRequest['request_date'], ENT_QUOTES, 'UTF-8') ?></dd></div>
                     <div><dt>Status</dt><dd><span class="maintenance-status <?= htmlspecialchars(strtolower(str_replace(' ', '-', (string) ($selectedRequest['maintenance_status'] ?? ''))), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($selectedRequest['maintenance_status'] ?? 'Not set', ENT_QUOTES, 'UTF-8') ?></span></dd></div>
                     <div class="maintenance-detail-description"><dt>Issue Description</dt><dd><?= nl2br(htmlspecialchars($selectedRequest['issue_description'], ENT_QUOTES, 'UTF-8')) ?></dd></div>
@@ -233,7 +236,7 @@ include __DIR__ . '/../partials/header.php';
                 <thead>
                     <tr>
                         <th>Request ID</th>
-                        <th>Students in Room</th>
+                        <th>Submitted By / Room Students</th>
                         <th>Room Number</th>
                         <th>Issue Description</th>
                         <th>Date Submitted</th>
@@ -252,9 +255,9 @@ include __DIR__ . '/../partials/header.php';
                             ?>
                             <tr>
                                 <td><strong>#<?= (int) $request['maintenance_id'] ?></strong></td>
-                                <td><?= htmlspecialchars($request['room_student_names'] !== '' ? $request['room_student_names'] : '—', ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($request['submitted_by_student'] ?? ($request['room_student_names'] !== '' ? $request['room_student_names'] . ' (room history)' : 'Owner not recorded'), ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($request['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= htmlspecialchars($request['issue_description'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= $request['issue_title'] ? '<strong>' . htmlspecialchars($request['issue_title'], ENT_QUOTES, 'UTF-8') . '</strong><br>' : '' ?><?= htmlspecialchars($request['issue_category'] ?? 'Legacy request', ENT_QUOTES, 'UTF-8') ?> · <?= htmlspecialchars($request['issue_description'], ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($request['request_date'], ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><span class="maintenance-status <?= htmlspecialchars($requestStatusClass, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($requestStatus !== '' ? $requestStatus : 'Not set', ENT_QUOTES, 'UTF-8') ?></span></td>
                                 <td>

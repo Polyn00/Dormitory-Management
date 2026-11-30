@@ -12,7 +12,10 @@ function initializeMenu() {
             hamburgerBtn.setAttribute("aria-label", isOpen ? "Close menu" : "Open menu");
         }
 
-        updateMenu(sessionStorage.getItem(storageKey) === "true");
+        const savedMenuState = sessionStorage.getItem(storageKey);
+        updateMenu(savedMenuState === null
+            ? slideMenu.classList.contains("student-sidebar")
+            : savedMenuState === "true");
 
         hamburgerBtn.addEventListener("click", function () {
             const isOpen = hamburgerBtn.getAttribute("aria-expanded") !== "true";
@@ -27,6 +30,7 @@ function initializeRecordActions() {
     const actionButtons = document.querySelectorAll(".record-actions-trigger");
 
     if (menu) {
+        if (menu.parentElement !== document.body) document.body.appendChild(menu);
         let activeButton = null;
 
         function closeMenu(returnFocus) {
@@ -98,6 +102,9 @@ function initializeRecordActions() {
                 if (url) {
                     item.href = url;
                 }
+            });
+            menu.querySelectorAll(".record-action-group").forEach(function (group) {
+                group.hidden = !group.querySelector('[role="menuitem"]:not([hidden])');
             });
 
             menu.hidden = false;
@@ -181,11 +188,22 @@ function initializeRecordActions() {
 
     const dialogs = document.querySelectorAll(".record-dialog");
     dialogs.forEach(function (dialog) {
+        document.querySelectorAll("[data-dialog-trigger]").forEach(function (trigger) {
+            if (trigger.dataset.dialogTrigger !== dialog.id) {
+                return;
+            }
+            trigger.addEventListener("click", function () {
+                if (!dialog.open) {
+                    dialog.showModal();
+                }
+            });
+        });
+
         function clearDialogUrl() {
             const url = new URL(window.location.href);
             const action = url.searchParams.get("action");
 
-            if (["add", "view", "edit", "delete", "approve", "reject", "verify", "cancel", "review", "status"].includes(action)) {
+            if (["add", "add-student", "view", "edit", "delete", "approve", "reject", "verify", "cancel", "review", "status", "create-account", "account-status", "reset-password", "confirm-room-assignment", "update-residency", "update-rental-agreement"].includes(action)) {
                 url.searchParams.delete("action");
                 url.searchParams.delete("id");
                 url.searchParams.delete("other_id");
@@ -214,7 +232,7 @@ function initializeRecordActions() {
             });
         });
 
-        if (dialog.dataset.openOnLoad !== "false") {
+        if (!dialog.hasAttribute("data-open-on-load") || dialog.dataset.openOnLoad === "true") {
             dialog.showModal();
         }
     });
@@ -239,55 +257,77 @@ function initializeIdentityReviewForm() {
     });
 }
 
-function initializeRoomCapacitySelector() {
-    document.querySelectorAll("[data-capacity-selector]").forEach(function (selector) {
-        const input = selector.querySelector('input[name="capacity"]');
-        const decrement = selector.querySelector("[data-capacity-decrement]");
-        const increment = selector.querySelector("[data-capacity-increment]");
-        if (!input || !decrement || !increment) {
+function initializeBookingOccupancyRent() {
+    const occupancy = document.getElementById("booking-occupancy-type");
+    const room = document.getElementById("booking-room");
+    const preview = document.getElementById("booking-rent-preview");
+    if (!occupancy || !room || !preview) {
+        return;
+    }
+
+    function updateBookingRoomChoices() {
+        const privateRoom = occupancy.value === "Private Room";
+        const sharedRoom = occupancy.value === "Shared Room";
+        Array.from(room.options).forEach(function (option) {
+            if (!option.value) {
+                return;
+            }
+            const spaces = Number(privateRoom ? option.dataset.privateBeds : option.dataset.sharedBeds);
+            const eligible = (privateRoom || sharedRoom)
+                && option.dataset.roomStatus !== "Maintenance"
+                && spaces > 0;
+            option.disabled = !eligible;
+            option.hidden = !eligible && option.value !== room.value;
+        });
+
+        const selected = room.options[room.selectedIndex];
+        if (!selected || !selected.value || !(privateRoom || sharedRoom)) {
+            preview.textContent = "Choose an occupancy type and eligible room to calculate this student's monthly rent.";
             return;
         }
+        const fullRent = Number(selected.dataset.roomRent);
+        const studentRent = privateRoom ? fullRent : fullRent / 2;
+        preview.textContent = "Full room rate: PHP " + fullRent.toFixed(2)
+            + " · Student monthly rent: PHP " + studentRent.toFixed(2)
+            + (privateRoom ? " (private occupancy)" : " (shared occupancy)");
+    }
 
-        const minimum = Number(input.min) || 1;
-        const maximum = Number(input.max) || Number.MAX_SAFE_INTEGER;
+    occupancy.addEventListener("change", updateBookingRoomChoices);
+    room.addEventListener("change", updateBookingRoomChoices);
+    updateBookingRoomChoices();
+}
 
-        function setCapacity(value) {
-            const capacity = Math.min(maximum, Math.max(minimum, Math.trunc(value)));
-            input.value = String(capacity);
-            decrement.disabled = capacity <= minimum;
-            increment.disabled = capacity >= maximum;
+function initializeStudentOccupancyRent() {
+    const occupancy = document.getElementById("student-occupancy-type");
+    const room = document.getElementById("student-room-assignment");
+    const preview = document.getElementById("student-rent-preview");
+    if (!occupancy || !room || !preview) {
+        return;
+    }
+
+    function updateStudentRooms() {
+        const privateRoom = occupancy.value === "Private Room";
+        const sharedRoom = occupancy.value === "Shared Room";
+        Array.from(room.options).forEach(function (option) {
+            if (!option.value) return;
+            const freeBeds = Number(option.dataset.availableBeds);
+            const eligible = option.dataset.status !== "Maintenance"
+                && ((privateRoom && freeBeds >= 2) || (sharedRoom && freeBeds >= 1));
+            option.disabled = !eligible;
+            option.hidden = !eligible && option.value !== room.value;
+        });
+        const selected = room.options[room.selectedIndex];
+        if (!selected || !selected.value || !(privateRoom || sharedRoom)) {
+            preview.textContent = "Select occupancy type and an eligible room to calculate monthly rent.";
+            return;
         }
-
-        decrement.addEventListener("click", function () {
-            setCapacity((Number(input.value) || minimum) - 1);
-        });
-
-        increment.addEventListener("click", function () {
-            setCapacity((Number(input.value) || minimum) + 1);
-        });
-
-        input.addEventListener("input", function () {
-            if (input.value !== "" && Number.isFinite(Number(input.value))) {
-                setCapacity(Number(input.value));
-            } else {
-                decrement.disabled = true;
-                increment.disabled = false;
-            }
-        });
-
-        input.addEventListener("change", function () {
-            setCapacity(Number(input.value) || minimum);
-        });
-
-        const form = input.closest("form");
-        if (form) {
-            form.addEventListener("submit", function () {
-                setCapacity(Number(input.value) || minimum);
-            });
-        }
-
-        setCapacity(Number(input.value) || minimum);
-    });
+        const fullRent = Number(selected.dataset.rent);
+        preview.textContent = "Full room rate: PHP " + fullRent.toFixed(2)
+            + " · Student monthly rent: PHP " + (privateRoom ? fullRent : fullRent / 2).toFixed(2);
+    }
+    occupancy.addEventListener("change", updateStudentRooms);
+    room.addEventListener("change", updateStudentRooms);
+    updateStudentRooms();
 }
 
 function initializeSettingsConfirmations() {
@@ -303,6 +343,88 @@ function initializeSettingsConfirmations() {
             }
         });
     });
+}
+
+function initializeSettingsTabs() {
+    const tabList = document.querySelector(".settings-tabs");
+    const tabs = tabList ? Array.from(tabList.querySelectorAll("[data-settings-tab]")) : [];
+    if (!tabList || tabs.length === 0) {
+        return;
+    }
+
+    const panels = tabs.map(function (tab) {
+        return document.getElementById(tab.dataset.settingsTab);
+    });
+    if (panels.some(function (panel) { return !panel; })) {
+        return;
+    }
+
+    function selectTab(selectedTab, updateHash) {
+        const selectedPanel = document.getElementById(selectedTab.dataset.settingsTab);
+        if (!selectedPanel) {
+            return;
+        }
+
+        tabs.forEach(function (tab) {
+            const isSelected = tab === selectedTab;
+            tab.setAttribute("aria-selected", String(isSelected));
+            tab.tabIndex = isSelected ? 0 : -1;
+            document.getElementById(tab.dataset.settingsTab).hidden = !isSelected;
+        });
+
+        if (updateHash) {
+            window.history.replaceState(null, "", window.location.pathname + window.location.search + "#" + selectedPanel.id);
+        }
+    }
+
+    function selectTabFromHash() {
+        const hashTarget = window.location.hash.slice(1);
+        const target = hashTarget ? document.getElementById(hashTarget) : null;
+        const panel = target ? target.closest(".settings-section") : null;
+        const tab = tabs.find(function (item) {
+            return item.dataset.settingsTab === (panel ? panel.id : "");
+        });
+
+        selectTab(tab || tabs[0], false);
+    }
+
+    tabs.forEach(function (tab) {
+        const panel = document.getElementById(tab.dataset.settingsTab);
+        tab.addEventListener("click", function () {
+            selectTab(tab, true);
+        });
+        panel.setAttribute("role", "tabpanel");
+        panel.setAttribute("aria-labelledby", tab.id);
+        panel.tabIndex = 0;
+    });
+
+    tabList.addEventListener("keydown", function (event) {
+        const currentIndex = tabs.indexOf(document.activeElement);
+        if (currentIndex === -1) {
+            return;
+        }
+
+        let nextIndex = currentIndex;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+            nextIndex = (currentIndex + 1) % tabs.length;
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+            nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+        } else if (event.key === "Home") {
+            nextIndex = 0;
+        } else if (event.key === "End") {
+            nextIndex = tabs.length - 1;
+        } else {
+            return;
+        }
+
+        event.preventDefault();
+        tabs[nextIndex].focus();
+        selectTab(tabs[nextIndex], true);
+    });
+
+    window.addEventListener("hashchange", selectTabFromHash);
+    tabList.hidden = false;
+    selectTabFromHash();
 }
 
 function initializePaymentRentPreview() {
@@ -499,14 +621,115 @@ function initializeStudentPaymentPreview() {
     billingMonth.addEventListener("change", updatePreview);
 }
 
+function initializeGcashReference() {
+    const method = document.getElementById("payment-method");
+    const field = document.getElementById("payment-reference-field");
+    const input = document.getElementById("payment-reference-number");
+    if (!method || !field || !input) return;
+    function update() {
+        const required = method.value === "GCash";
+        field.hidden = !required;
+        input.required = required;
+    }
+    method.addEventListener("change", update);
+    update();
+}
+
+function initializeStudentRecordTabs() {
+    const tabs = Array.from(document.querySelectorAll("[data-student-tab]"));
+    if (!tabs.length) return;
+    function activate(tab, focus) {
+        tabs.forEach(function (item) {
+            const selected = item === tab;
+            item.setAttribute("aria-selected", String(selected));
+            item.tabIndex = selected ? 0 : -1;
+            const panel = document.getElementById(item.dataset.studentTab);
+            if (panel) panel.hidden = !selected;
+        });
+        if (focus) tab.focus();
+    }
+    tabs.forEach(function (tab) {
+        tab.addEventListener("click", function () { activate(tab, false); });
+        tab.addEventListener("keydown", function (event) {
+            const index = tabs.indexOf(tab);
+            let next = index;
+            if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+            else if (event.key === "ArrowLeft") next = (index + tabs.length - 1) % tabs.length;
+            else if (event.key === "Home") next = 0;
+            else if (event.key === "End") next = tabs.length - 1;
+            else return;
+            event.preventDefault();
+            activate(tabs[next], true);
+        });
+    });
+}
+
+function initializeStudentAgreementPreviews() {
+    const room = document.getElementById("confirm-room-id");
+    const occupancy = document.getElementById("confirm-occupancy-type");
+    const rent = document.getElementById("confirm-rent-preview");
+    const checkIn = document.querySelector('[name="check_in_date"]');
+    const checkOut = document.querySelector('[name="check_out_date"]');
+    const retained = document.getElementById("confirm-retained-booking");
+    const cancelWrap = document.getElementById("confirm-cancel-overlap-wrap");
+    function calculate() {
+        if (rent && room && occupancy) {
+            const option = room.options[room.selectedIndex];
+            const rate = Number(option && option.dataset.monthlyRent);
+            if (rate > 0 && occupancy.value) {
+                const amount = occupancy.value === "Private Room" ? rate : rate / 2;
+                rent.textContent = "₱" + amount.toLocaleString("en-PH", {minimumFractionDigits: 2, maximumFractionDigits: 2}) + " / month";
+            } else rent.textContent = "Select room and occupancy";
+        }
+        if (cancelWrap && retained && checkIn && checkOut) {
+            const start = checkIn.value;
+            const end = checkOut.value || "9999-12-31";
+            const overlap = Array.from(retained.options).some(function (option) {
+                if (!option.value || option.value === retained.value || !option.dataset.checkIn) return false;
+                return start && start <= (option.dataset.checkOut || "9999-12-31") && option.dataset.checkIn <= end;
+            });
+            cancelWrap.hidden = !overlap;
+            if (!overlap && cancelWrap.querySelector("input")) cancelWrap.querySelector("input").checked = false;
+        }
+    }
+    [room, occupancy, checkIn, checkOut, retained].forEach(function (field) { if (field) field.addEventListener("change", calculate); });
+    calculate();
+    const rentalType = document.getElementById("rental-occupancy-type");
+    const rentalPreview = document.getElementById("rental-rent-preview");
+    if (rentalType && rentalPreview) {
+        const rate = Number(rentalPreview.dataset.roomRate);
+        function showRent() {
+            const amount = rentalType.value === "Private Room" ? rate : rate / 2;
+            rentalPreview.textContent = rate > 0 && rentalType.value ? "₱" + amount.toLocaleString("en-PH", {minimumFractionDigits: 2, maximumFractionDigits: 2}) + " / month" : "Room rate unavailable";
+        }
+        rentalType.addEventListener("change", showRent);
+        showRent();
+    }
+    document.querySelectorAll(".student-workflow-form").forEach(function (form) {
+        form.addEventListener("submit", function () {
+            const button = form.querySelector('button[type="submit"]');
+            if (button && form.checkValidity()) {
+                button.disabled = true;
+                button.dataset.originalLabel = button.textContent;
+                button.textContent = "Saving…";
+            }
+        });
+    });
+}
+
 function initialize() {
     initializeMenu();
     initializeRecordActions();
     initializeIdentityReviewForm();
-    initializeRoomCapacitySelector();
+    initializeBookingOccupancyRent();
+    initializeStudentOccupancyRent();
     initializeSettingsConfirmations();
+    initializeSettingsTabs();
+    initializeStudentRecordTabs();
+    initializeStudentAgreementPreviews();
     initializePaymentRentPreview();
     initializeStudentPaymentPreview();
+    initializeGcashReference();
 }
 
 if (document.readyState === "loading") {

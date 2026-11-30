@@ -233,6 +233,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $dormitorySettings = SystemSettings::getDormitorySettings($connection);
 $confirmSettingsSave = (bool) $dormitorySettings['confirm_settings_save'];
+$nonstandardCapacityRooms = $connection->query(
+    'SELECT room_number, capacity FROM rooms WHERE capacity <> 2 ORDER BY room_number'
+)->fetchAll();
 $pageTitle = 'Settings';
 $pageSubtitle = 'Manage dormitory information and administrator preferences.';
 $activePage = 'settings';
@@ -253,12 +256,19 @@ include __DIR__ . '/../partials/header.php';
         </div>
     <?php endforeach; ?>
 
+    <div class="settings-tabs" role="tablist" aria-label="Settings sections" hidden>
+        <button class="settings-tab" id="settings-tab-dormitory" type="button" role="tab" aria-controls="dormitory-information" data-settings-tab="dormitory-information">Dormitory Information</button>
+        <button class="settings-tab" id="settings-tab-administrator" type="button" role="tab" aria-controls="administrator-account" data-settings-tab="administrator-account">Administrator Account</button>
+        <button class="settings-tab" id="settings-tab-rooms" type="button" role="tab" aria-controls="room-settings" data-settings-tab="room-settings">Room Settings</button>
+        <button class="settings-tab" id="settings-tab-preferences" type="button" role="tab" aria-controls="system-preferences" data-settings-tab="system-preferences">System Preferences</button>
+    </div>
+
     <section class="panel room-context-panel settings-section" id="dormitory-information">
         <div class="settings-section-heading">
             <div class="settings-section-icon"><?= icon('rooms') ?></div>
             <div>
                 <h2>Dormitory Information</h2>
-                <p>Manage the contact and identifying information used by this local DormEase installation.</p>
+                <p>Manage the dormitory contact and identifying information shown in DormEase.</p>
             </div>
         </div>
         <?php if ($dormitoryForm['dormitory_name'] === ''): ?>
@@ -305,7 +315,7 @@ include __DIR__ . '/../partials/header.php';
             </div>
         </div>
         <?php if (($administratorForm['full_name'] ?? '') === '' || ($administratorForm['email_address'] ?? '') === ''): ?>
-            <p class="room-muted">Name and email details were not available in the previous account schema; any missing values must be entered by the administrator.</p>
+            <p class="room-muted">Complete the missing name or email information for this administrator account.</p>
         <?php endif; ?>
         <form method="post" action="settings.php#administrator-account" class="room-form settings-form" data-settings-form>
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
@@ -325,7 +335,7 @@ include __DIR__ . '/../partials/header.php';
                 </label>
             </div>
             <div class="room-form-actions settings-form-actions">
-                <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Save Changes</span></button>
+                <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Update Profile</span></button>
                 <a class="room-button room-button-secondary" href="settings.php#administrator-account">Cancel</a>
             </div>
         </form>
@@ -365,28 +375,39 @@ include __DIR__ . '/../partials/header.php';
             <div class="settings-section-icon"><?= icon('beds') ?></div>
             <div>
                 <h2>Room Settings</h2>
-                <p>Room capacity and occupancy rules are managed by the existing room and booking modules.</p>
+                <p>Standard capacity and rental rules used for room assignments and bookings.</p>
             </div>
         </div>
-        <dl class="settings-information-grid">
-            <div>
-                <dt>Default Room Capacity</dt>
-                <dd>Not configured; each room stores its own capacity.</dd>
-            </div>
-            <div>
-                <dt>Availability and Occupancy</dt>
-                <dd>Availability is calculated using each room’s capacity, assigned students, approved bookings, and maintenance status.</dd>
-            </div>
+        <dl class="room-policy-grid">
+            <div><dt>Standard Room Capacity</dt><dd>2 beds per room</dd></div>
+            <div><dt>Bed Configuration</dt><dd>1 double-deck bed</dd></div>
+            <div><dt>Maximum Residents</dt><dd>2 students per room</dd></div>
+            <div><dt>Private Occupancy</dt><dd>100% of the monthly room rent</dd></div>
+            <div><dt>Shared Occupancy</dt><dd>50% of the full monthly room rent per student</dd></div>
         </dl>
-        <p class="room-muted">These rules are read-only here to avoid overriding room capacities, student assignments, or bookings.</p>
+        <?php if ($nonstandardCapacityRooms === []): ?>
+            <p class="room-muted">All current rooms use the standard two-bed capacity.</p>
+        <?php else: ?>
+            <div class="room-notice error" role="status">
+                <strong>Capacity review required.</strong> Existing nonstandard room capacities are preserved:
+                <?= implode(', ', array_map(static fn(array $room): string => 'Room ' . $room['room_number'] . ' (' . $room['capacity'] . ' beds)', $nonstandardCapacityRooms)) ?>.
+            </div>
+        <?php endif; ?>
+        <div class="room-availability-rules">
+            <h3>Room Availability Rules</h3>
+            <dl>
+                <div><dt>Available</dt><dd>At least one bed is available for assignment.</dd></div>
+                <div><dt>Full</dt><dd>All assignable beds are occupied or reserved; private occupancy reserves both beds.</dd></div>
+                <div><dt>Maintenance</dt><dd>The room is temporarily unavailable for assignment.</dd></div>
+            </dl>
+        </div>
     </section>
-
     <section class="panel room-context-panel settings-section" id="system-preferences">
         <div class="settings-section-heading">
             <div class="settings-section-icon"><?= icon('settings') ?></div>
             <div>
                 <h2>System Preferences</h2>
-                <p>Preferences for this offline, local DormEase installation.</p>
+                <p>Choose whether DormEase confirms before saving preference changes.</p>
             </div>
         </div>
         <form method="post" action="settings.php#system-preferences" class="room-form settings-form" data-settings-form>
@@ -397,28 +418,15 @@ include __DIR__ . '/../partials/header.php';
                 <input type="checkbox" name="confirm_settings_save" value="1" <?= $confirmSettingsSave ? 'checked' : '' ?>>
                 <span>
                     <strong>Confirm before saving Settings changes</strong>
-                    <small>Ask before saving Settings changes; existing action confirmations in other modules remain unchanged.</small>
+                    <small>Ask for confirmation before saving changes on this Settings page.</small>
                 </span>
             </label>
             <div class="room-form-actions settings-form-actions">
-                <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Save Changes</span></button>
+                <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Save Preferences</span></button>
                 <a class="room-button room-button-secondary" href="settings.php#system-preferences">Cancel</a>
             </div>
         </form>
-        <dl class="settings-information-grid">
-            <div>
-                <dt>Notifications</dt>
-                <dd>Notification delivery is not available in the current system.</dd>
-            </div>
-            <div>
-                <dt>Application Version</dt>
-                <dd>No application version is defined in the current project.</dd>
-            </div>
-            <div>
-                <dt>Installation</dt>
-                <dd>Local PHP and MySQL installation; no external service is required.</dd>
-            </div>
-        </dl>
+
     </section>
 </div>
 

@@ -19,6 +19,7 @@ if (!isset($menuItems)) {
 }
 $navigationLabel = $navigationLabel ?? 'Administrator navigation';
 $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
+$isStudentPortal = $userBadgeLabel === 'STUDENT';
 ?>
 
 <!DOCTYPE html>
@@ -39,16 +40,16 @@ $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
 
 <body>
 
-<div class="app-container">
+<div class="app-container<?= $isStudentPortal ? ' student-app-container' : '' ?>">
 
-    <header class="topbar">
+    <header class="topbar<?= $isStudentPortal ? ' student-topbar' : '' ?>">
         <div class="topbar-brand-group">
             <button
                 class="hamburger-btn"
                 id="hamburgerBtn"
                 type="button"
-                aria-expanded="false"
-                aria-label="Open menu"
+                aria-expanded="<?= $isStudentPortal ? 'true' : 'false' ?>"
+                aria-label="<?= $isStudentPortal ? 'Close menu' : 'Open menu' ?>"
                 aria-controls="slideMenu">
                 <span></span>
                 <span></span>
@@ -67,10 +68,10 @@ $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
         </div>
     </header>
 
-    <div class="workspace-shell">
+    <div class="workspace-shell<?= $isStudentPortal ? ' student-workspace-shell' : '' ?>">
 
     <!-- EXPANDABLE MENU -->
-    <nav class="slide-menu" id="slideMenu" aria-label="<?= htmlspecialchars($navigationLabel, ENT_QUOTES, 'UTF-8') ?>" aria-hidden="true">
+    <nav class="slide-menu<?= $isStudentPortal ? ' student-sidebar open' : '' ?>" id="slideMenu" aria-label="<?= htmlspecialchars($navigationLabel, ENT_QUOTES, 'UTF-8') ?>" aria-hidden="<?= $isStudentPortal ? 'false' : 'true' ?>">
 
         <div class="menu-links">
             <?php foreach ($menuItems as $section => $items): ?>
@@ -104,7 +105,7 @@ $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
 
     </nav>
 
-    <main class="main-content">
+    <main class="main-content<?= $isStudentPortal ? ' student-main-content' : '' ?>">
         <div class="page-heading">
             <h1><?= htmlspecialchars($pageTitle) ?></h1>
             <p><?= htmlspecialchars($pageSubtitle) ?></p>

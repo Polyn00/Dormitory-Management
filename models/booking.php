@@ -18,6 +18,9 @@ class Booking
                 r.capacity AS room_capacity,
                 r.monthly_rent,
                 r.status AS room_status,
+                b.occupancy_type,
+                b.room_monthly_rent,
+                b.student_monthly_rent,
                 b.booking_date,
                 b.check_in_date,
                 b.check_out_date,
@@ -130,19 +133,19 @@ class Booking
     public static function getStudents(PDO $connection): array
     {
         return $connection->query(
-            'SELECT student_id, student_name, contact_number, room_number
-             FROM students
+            'SELECT s.student_id, s.student_name, s.contact_number, s.room_number,
+                    s.residency_status, s.occupancy_type, s.agreed_monthly_rent
+             FROM students s
+             INNER JOIN users u ON u.user_id = s.user_id AND u.role = \'student\' AND u.is_active = 1
+             INNER JOIN (SELECT user_id FROM students GROUP BY user_id HAVING COUNT(*) = 1) valid_link ON valid_link.user_id = s.user_id
+             WHERE s.residency_status IS NULL OR s.residency_status IN (\'Pending\', \'Active\')
              ORDER BY student_name, student_id'
         )->fetchAll();
     }
 
     public static function getRooms(PDO $connection): array
     {
-        return $connection->query(
-            'SELECT room_id, room_number, capacity, status
-             FROM rooms
-             ORDER BY room_number'
-        )->fetchAll();
+        return Room::getRooms($connection);
     }
 
     public static function approve(PDO $connection, int $bookingId): void
@@ -157,6 +160,9 @@ class Booking
             if ($booking['booking_status'] !== 'Pending') {
                 throw new DomainException('Only pending bookings can be approved.');
             }
+            if ($booking['occupancy_type'] === null) {
+                throw new DomainException('This legacy booking has no reviewed occupancy agreement. Edit it and select a room type before approval.');
+            }
             if ($booking['check_out_date'] !== null
                 && $booking['check_out_date'] < self::currentDate($connection)) {
                 throw new DomainException('A booking with a past check-out date cannot be approved.');
@@ -170,7 +176,8 @@ class Booking
                 (int) $booking['student_id'],
                 $range['start'],
                 $range['end'],
-                $bookingId
+                $bookingId,
+                $booking['occupancy_type']
             );
             self::assertRoomCapacity(
                 $connection,
@@ -178,7 +185,8 @@ class Booking
                 (int) $booking['student_id'],
                 $range['start'],
                 $range['end'],
-                $bookingId
+                $bookingId,
+                $booking['occupancy_type']
             );
 
             $update = $connection->prepare(
@@ -240,12 +248,13 @@ class Booking
                 $bookingId
             );
 
-            self::assertRoomCapacity(
+            $placement = Room::assertCanAllocate(
                 $connection,
                 (int) $bookingData['room_id'],
-                (int) $bookingData['student_id'],
+                $bookingData['occupancy_type'],
                 $bookingData['check_in_date'] ?? $bookingData['booking_date'],
                 $bookingData['check_out_date'] ?? '9999-12-31',
+                (int) $bookingData['student_id'],
                 $bookingId
             );
 
@@ -253,7 +262,9 @@ class Booking
                 'UPDATE bookings
                  SET student_id = :student_id, room_id = :room_id,
                      booking_date = :booking_date, check_in_date = :check_in_date,
-                     check_out_date = :check_out_date
+                     check_out_date = :check_out_date, occupancy_type = :occupancy_type,
+                     room_monthly_rent = :room_monthly_rent,
+                     student_monthly_rent = :student_monthly_rent
                  WHERE booking_id = :booking_id'
             );
             $update->execute([
@@ -262,6 +273,9 @@ class Booking
                 'booking_date' => $bookingData['booking_date'],
                 'check_in_date' => $bookingData['check_in_date'],
                 'check_out_date' => $bookingData['check_out_date'],
+                'occupancy_type' => $bookingData['occupancy_type'],
+                'room_monthly_rent' => $placement['monthly_rent'],
+                'student_monthly_rent' => $placement['student_monthly_rent'],
                 'booking_id' => $bookingId,
             ]);
 
@@ -332,6 +346,7 @@ class Booking
         $statement = $connection->prepare(
             'SELECT b.booking_id, b.student_id, b.room_id, b.booking_date,
                     b.check_in_date, b.check_out_date, b.booking_status,
+                    b.occupancy_type,
                     CASE
                         WHEN b.booking_status = \'Approved\'
                             AND b.check_out_date IS NOT NULL
@@ -420,62 +435,9 @@ class Booking
         int $studentId,
         string $rangeStart,
         string $rangeEnd,
-        int $excludedBookingId
+        int $excludedBookingId,
+        string $occupancyType
     ): void {
-        $roomStatement = $connection->prepare(
-            'SELECT room_number, capacity
-             FROM rooms
-             WHERE room_id = :room_id
-             FOR UPDATE'
-        );
-        $roomStatement->execute(['room_id' => $roomId]);
-        $room = $roomStatement->fetch();
-
-        if ($room === false) {
-            throw new DomainException('The selected room no longer exists.');
-        }
-        if (Room::find($connection, $roomId)['effective_status'] === 'Maintenance') {
-            throw new DomainException('A room under maintenance cannot accept an approved booking.');
-        }
-
-        $occupiedStatement = $connection->prepare(
-            'SELECT COUNT(*) FROM students WHERE room_number = :room_number'
-        );
-        $occupiedStatement->execute(['room_number' => $room['room_number']]);
-        $occupiedBeds = (int) $occupiedStatement->fetchColumn();
-
-        $studentRoomStatement = $connection->prepare(
-            'SELECT room_number FROM students WHERE student_id = :student_id'
-        );
-        $studentRoomStatement->execute(['student_id' => $studentId]);
-        $studentRoomNumber = $studentRoomStatement->fetchColumn();
-        if ($studentRoomNumber === false) {
-            throw new DomainException('The selected student no longer exists.');
-        }
-        $additionalBed = strcasecmp((string) $studentRoomNumber, (string) $room['room_number']) === 0 ? 0 : 1;
-
-        $reservationStatement = $connection->prepare(
-            'SELECT COUNT(DISTINCT b.student_id)
-             FROM bookings AS b
-             INNER JOIN students AS s ON s.student_id = b.student_id
-             WHERE b.room_id = :room_id
-               AND b.booking_id <> :booking_id
-               AND b.booking_status = \'Approved\'
-               AND COALESCE(b.check_out_date, \'9999-12-31\') > :range_start
-               AND COALESCE(b.check_in_date, b.booking_date) < :range_end
-               AND (s.room_number IS NULL OR s.room_number <> :room_number)'
-        );
-        $reservationStatement->execute([
-            'room_id' => $roomId,
-            'booking_id' => $excludedBookingId,
-            'range_start' => $rangeStart,
-            'range_end' => $rangeEnd,
-            'room_number' => $room['room_number'],
-        ]);
-        $reservedBeds = (int) $reservationStatement->fetchColumn();
-
-        if ($occupiedBeds + $reservedBeds + $additionalBed > (int) $room['capacity']) {
-            throw new DomainException('The requested room does not have enough capacity for these dates.');
-        }
+        Room::assertCanAllocate($connection, $roomId, $occupancyType, $rangeStart, $rangeEnd, $studentId, $excludedBookingId);
     }
 }

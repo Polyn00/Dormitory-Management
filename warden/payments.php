@@ -18,6 +18,7 @@ $students = Payment::getStudents($connection);
 $studentIds = array_map('strval', array_column($students, 'student_id'));
 $roomNumbers = Payment::getRoomNumbers($connection);
 $orphanPayments = Payment::getOrphanPayments($connection);
+$unassignedPayments = Payment::getUnassignedPayments($connection);
 $currentDate = Payment::currentDate($connection);
 $currentBillingMonth = Payment::currentBillingMonth($connection);
 $errors = [];
@@ -124,6 +125,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'payment_date' => $paymentDate,
                         'billing_month' => $billingMonthInput,
                         'payment_method' => $paymentMethodInput,
+                        'reference_number' => $readString($_POST, 'reference_number'),
                     ]);
                 } catch (DomainException $exception) {
                     $errors[] = $exception->getMessage();
@@ -177,6 +179,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'type' => 'error',
                 'message' => implode(' ', $errors),
             ];
+        }
+        header('Location: payments.php', true, 303);
+        exit;
+    }
+
+    if ($postAction === 'reconcile-billing-month') {
+        $paymentId = $parseId($_POST['payment_id'] ?? 0);
+        $billingMonth = $readString($_POST, 'billing_month');
+        if ($paymentId < 1 || Payment::normalizeBillingMonth($billingMonth) === null) $errors[] = 'Choose a valid payment and billing month.';
+        if ($readString($_POST, 'confirm_reconciliation') !== 'yes') $errors[] = 'Confirm that source records support this billing month.';
+        if ($errors === []) {
+            try {
+                Payment::reconcileBillingMonth($connection, $paymentId, $billingMonth, (int) $_SESSION['user_id']);
+                $_SESSION['payment_flash'] = ['type' => 'success', 'message' => 'Payment billing month assigned. Its amount and status were preserved.'];
+            } catch (DomainException $exception) {
+                $_SESSION['payment_flash'] = ['type' => 'error', 'message' => $exception->getMessage()];
+            } catch (PDOException $exception) {
+                error_log('Payment reconciliation database error: ' . $exception->getMessage());
+                $_SESSION['payment_flash'] = ['type' => 'error', 'message' => 'The payment could not be reconciled because of a database error.'];
+            }
+        } else {
+            $_SESSION['payment_flash'] = ['type' => 'error', 'message' => implode(' ', $errors)];
         }
         header('Location: payments.php', true, 303);
         exit;
@@ -316,6 +340,20 @@ include __DIR__ . '/../partials/header.php';
         </div>
     <?php endif; ?>
 
+    <?php if ($unassignedPayments !== []): ?>
+        <section class="panel room-list-panel payment-reconciliation-panel">
+            <div class="panel-head"><div><h2>Legacy payments needing review</h2><p>Billing months are assigned only after an administrator confirms the source records. Payment amounts and statuses are preserved.</p></div></div>
+            <div class="table-container"><table class="room-table"><thead><tr><th>Payment</th><th>Student record</th><th>Date / method</th><th>Source</th><th>Amount / status</th><th>Reconciliation</th></tr></thead><tbody>
+            <?php foreach ($unassignedPayments as $legacyPayment): ?>
+                <tr><td>#<?= (int)$legacyPayment['payment_id'] ?></td><td><?= htmlspecialchars($legacyPayment['student_name'] ?? ('Missing student #'.(int)$legacyPayment['student_id']),ENT_QUOTES,'UTF-8') ?> · #<?= (int)$legacyPayment['student_id'] ?></td><td><?= htmlspecialchars($legacyPayment['payment_date'],ENT_QUOTES,'UTF-8') ?> · <?= htmlspecialchars($legacyPayment['payment_method'] ?? 'Unknown method',ENT_QUOTES,'UTF-8') ?></td><td><?= htmlspecialchars($legacyPayment['payment_source'] ?? 'Historical / unknown',ENT_QUOTES,'UTF-8') ?></td><td>₱<?= number_format((float)$legacyPayment['amount'],2) ?> · <?= htmlspecialchars($legacyPayment['payment_status'],ENT_QUOTES,'UTF-8') ?></td><td>
+                <?php if ($legacyPayment['student_name'] !== null && $legacyPayment['occupancy_type'] !== null && $legacyPayment['agreed_monthly_rent'] !== null): ?>
+                <form method="post" class="payment-reconcile-form"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken,ENT_QUOTES,'UTF-8') ?>"><input type="hidden" name="action" value="reconcile-billing-month"><input type="hidden" name="payment_id" value="<?= (int)$legacyPayment['payment_id'] ?>"><label><span class="sr-only">Verified billing month for payment #<?= (int)$legacyPayment['payment_id'] ?></span><input type="month" name="billing_month" value="<?= htmlspecialchars($currentBillingMonth,ENT_QUOTES,'UTF-8') ?>" required></label><label class="payment-reconcile-confirm"><input type="checkbox" name="confirm_reconciliation" value="yes" required><span>Source confirms month</span></label><button type="submit" class="room-button room-button-secondary">Assign month</button></form>
+                <?php else: ?><span class="payment-subtext">Needs student link and confirmed rental agreement before a bill can be associated.</span><?php endif; ?></td></tr>
+            <?php endforeach; ?>
+            </tbody></table></div>
+        </section>
+    <?php endif; ?>
+
     <?php if ($students === []): ?>
         <div class="room-notice" role="status">No students available. Register students first.</div>
     <?php endif; ?>
@@ -356,7 +394,7 @@ include __DIR__ . '/../partials/header.php';
             </article>
             <article class="card mint">
                 <div class="card-icon"><?= icon('payments') ?></div>
-                <div class="card-info"><p>Total Collected</p><h2>₱<?= number_format((float) $paymentStats['total_collected'], 2) ?></h2></div>
+                <div class="card-info"><p>Total Collected</p><h2 class="payment-total-amount">₱<?= number_format((float) $paymentStats['total_collected'], 2) ?></h2></div>
             </article>
         </div>
     </section>
@@ -400,7 +438,7 @@ include __DIR__ . '/../partials/header.php';
                                     : ($summary['payment_status'] === 'Unpaid' ? 'overdue' : ''));
                             ?>
                             <tr>
-                                <td><strong><?= htmlspecialchars($summary['student_name'], ENT_QUOTES, 'UTF-8') ?></strong><small class="payment-subtext">Student #<?= (int) $summary['student_id'] ?></small></td>
+                                <td><strong><?= htmlspecialchars($summary['student_name'], ENT_QUOTES, 'UTF-8') ?></strong><small class="payment-subtext">Student #<?= (int) $summary['student_id'] ?></small><small class="payment-subtext"><?= htmlspecialchars($summary['occupancy_type'] ?? 'Occupancy needs review', ENT_QUOTES, 'UTF-8') ?></small></td>
                                 <td><?= htmlspecialchars($summary['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= $summary['monthly_rent'] === null ? '—' : '₱' . number_format((float) $summary['monthly_rent'], 2) ?></td>
                                 <td>₱<?= number_format((float) $summary['total_paid'], 2) ?></td>
@@ -445,6 +483,10 @@ include __DIR__ . '/../partials/header.php';
                                 </option>
                             <?php endforeach; ?>
                         </select>
+                    </label>
+                    <label class="room-field" for="payment-reference-number" id="payment-reference-field" hidden>
+                        <span>GCash Reference Number</span>
+                        <input id="payment-reference-number" name="reference_number" type="text" minlength="6" maxlength="100" autocomplete="off">
                     </label>
                     <label class="room-field" for="payment-billing-month">
                         <span>Billing Month</span>
@@ -496,10 +538,14 @@ include __DIR__ . '/../partials/header.php';
                         <div><dt>Contact Number</dt><dd><?= htmlspecialchars($selectedPayment['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Room</dt><dd><?= htmlspecialchars($selectedPayment['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Billing Month</dt><dd><?= $selectedPayment['billing_month'] === null ? 'Unassigned' : htmlspecialchars(substr($selectedPayment['billing_month'], 0, 7), ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <?php if ($selectedPayment['billing_month_reconciled_at'] !== null): ?>
+                            <div><dt>Billing Month Reconciled</dt><dd><?= htmlspecialchars($selectedPayment['billing_month_reconciled_at'], ENT_QUOTES, 'UTF-8') ?><?= $selectedPayment['billing_month_reconciled_by_username'] ? ' by ' . htmlspecialchars($selectedPayment['billing_month_reconciled_by_username'], ENT_QUOTES, 'UTF-8') : '' ?></dd></div>
+                        <?php endif; ?>
                         <div><dt>Monthly Rent</dt><dd><?= $selectedPayment['monthly_rent'] === null ? '—' : '₱' . number_format((float) $selectedPayment['monthly_rent'], 2) ?></dd></div>
                         <div><dt>Amount</dt><dd>₱<?= number_format((float) $selectedPayment['amount'], 2) ?></dd></div>
                         <div><dt>Payment Date</dt><dd><?= htmlspecialchars($selectedPayment['payment_date'], ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Payment Method</dt><dd><?= htmlspecialchars($selectedPayment['payment_method'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Reference Number</dt><dd><?= htmlspecialchars($selectedPayment['reference_number'] ?? 'Not provided', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Source</dt><dd><?= htmlspecialchars($selectedPayment['payment_source'] ?? 'Historical / unknown', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Submitted</dt><dd><?= htmlspecialchars($selectedPayment['submitted_at'] ?? 'Unknown (historical record)', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Status</dt><dd><span class="payment-status <?= strtolower(htmlspecialchars($selectedPayment['payment_status'], ENT_QUOTES, 'UTF-8')) ?>"><?= htmlspecialchars($selectedPayment['payment_status'], ENT_QUOTES, 'UTF-8') ?></span></dd></div>

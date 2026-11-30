@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/student.php';
 
 class Payment
 {
@@ -15,7 +16,10 @@ class Payment
                 p.amount,
                 p.payment_date,
                 p.billing_month,
+                p.billing_month_reconciled_at,
+                p.billing_month_reconciled_by,
                 p.payment_method,
+                p.reference_number,
                 p.payment_status,
                 p.payment_source,
                 p.submitted_at,
@@ -26,6 +30,7 @@ class Payment
                 verifier.username AS verified_by_username,
                 p.rejected_by,
                 rejector.username AS rejected_by_username,
+                reconciler.username AS billing_month_reconciled_by_username,
                 bill.monthly_rent
             FROM payments AS p
             LEFT JOIN students AS s ON s.student_id = p.student_id
@@ -34,6 +39,7 @@ class Payment
              AND bill.billing_month = p.billing_month
             LEFT JOIN users AS verifier ON verifier.user_id = p.verified_by
             LEFT JOIN users AS rejector ON rejector.user_id = p.rejected_by
+            LEFT JOIN users AS reconciler ON reconciler.user_id = p.billing_month_reconciled_by
         SQL;
     }
 
@@ -143,7 +149,9 @@ class Payment
                 s.student_name,
                 s.contact_number,
                 s.room_number,
-                r.monthly_rent
+                s.occupancy_type,
+                s.agreed_room_rent,
+                s.agreed_monthly_rent AS monthly_rent
              FROM students AS s
              LEFT JOIN rooms AS r ON r.room_number = s.room_number
              ORDER BY s.student_name, s.student_id'
@@ -153,7 +161,9 @@ class Payment
     public static function getStudentForUser(PDO $connection, int $userId): ?array
     {
         $statement = $connection->prepare(
-            'SELECT s.student_id, s.student_name, s.contact_number, s.room_number
+            'SELECT s.student_id, s.student_name, s.contact_number, s.room_number,
+                    s.residency_status, s.occupancy_type, s.agreed_room_rent, s.agreed_monthly_rent,
+                    s.move_in_date, s.move_out_date
              FROM students AS s
              INNER JOIN users AS u
                ON u.user_id = s.user_id
@@ -207,8 +217,13 @@ class Payment
                 s.student_id,
                 s.student_name,
                 s.room_number,
+                s.occupancy_type,
+                s.agreed_room_rent,
+                s.agreed_monthly_rent,
                 room.monthly_rent AS room_monthly_rent,
                 bill.monthly_rent AS bill_monthly_rent,
+                bill.occupancy_type AS bill_occupancy_type,
+                bill.room_monthly_rent AS bill_room_monthly_rent,
                 COALESCE(SUM(
                     CASE WHEN payment.payment_status = \'Paid\'
                          THEN payment.amount ELSE 0 END
@@ -230,8 +245,13 @@ class Payment
                 s.student_id,
                 s.student_name,
                 s.room_number,
+                s.occupancy_type,
+                s.agreed_room_rent,
+                s.agreed_monthly_rent,
                 room.monthly_rent,
-                bill.monthly_rent
+                bill.monthly_rent,
+                bill.occupancy_type,
+                bill.room_monthly_rent
             ' . ($singleStudent ? '' : 'ORDER BY s.student_name, s.student_id');
     }
 
@@ -249,7 +269,13 @@ class Payment
     {
         $rent = $summary['bill_monthly_rent'] !== null
             ? $summary['bill_monthly_rent']
-            : $summary['room_monthly_rent'];
+            : ($summary['agreed_monthly_rent'] !== null
+                ? $summary['agreed_monthly_rent']
+                : null);
+        $summary['occupancy_type'] = $summary['bill_occupancy_type'] ?? $summary['occupancy_type'];
+        $summary['room_monthly_rent'] = $summary['bill_room_monthly_rent']
+            ?? $summary['agreed_room_rent']
+            ?? $summary['room_monthly_rent'];
         $paidCents = self::moneyToCents((string) $summary['total_paid']);
         $reservedCents = self::moneyToCents((string) $summary['reserved_amount']);
         $rentCents = $rent === null ? null : self::moneyToCents((string) $rent);
@@ -264,15 +290,18 @@ class Payment
             ? null
             : number_format(max(0, $rentCents - $paidCents - $reservedCents) / 100, 2, '.', '');
         $summary['payment_status'] = $rentCents === null
-            ? 'No assigned room'
-            : ($paidCents === 0
-                ? 'Unpaid'
-                : ($paidCents >= $rentCents ? 'Fully Paid' : 'Partially Paid'));
+            ? ($summary['room_number'] === null ? 'Not assigned' : 'Rental pending')
+            : ($paidCents >= $rentCents
+                ? 'Fully Paid'
+                : ($reservedCents > 0
+                    ? ($paidCents > 0 ? 'Partially Paid' : 'Pending verification')
+                    : ($paidCents === 0 ? 'Unpaid' : 'Partially Paid')));
 
         unset(
-            $summary['room_monthly_rent'],
             $summary['bill_monthly_rent'],
-            $summary['reserved_amount']
+            $summary['reserved_amount'],
+            $summary['bill_occupancy_type'],
+            $summary['bill_room_monthly_rent']
         );
 
         return $summary;
@@ -296,7 +325,11 @@ class Payment
         ]);
         $summary = $statement->fetch();
 
-        return $summary === false ? null : self::formatMonthlySummary($summary);
+        if ($summary === false) return null;
+        $formatted = self::formatMonthlySummary($summary);
+        $assignment = Student::getCurrentRoomAssignmentState($connection, $studentId);
+        $formatted['room_assignment_pending'] = $assignment['under_review'];
+        return $formatted;
     }
 
     public static function getMonthlySummaries(PDO $connection, string $billingMonth): array
@@ -354,6 +387,7 @@ class Payment
                 p.submitted_at,
                 p.billing_month,
                 p.payment_method,
+                p.reference_number,
                 p.payment_status,
                 p.payment_source,
                 p.rejection_reason,
@@ -407,6 +441,33 @@ class Payment
         )->fetchAll();
     }
 
+    public static function getUnassignedPayments(PDO $connection): array
+    {
+        return $connection->query('SELECT p.payment_id,p.student_id,s.student_name,s.occupancy_type,s.agreed_monthly_rent,p.amount,p.payment_date,p.payment_method,p.payment_source,p.payment_status
+            FROM payments p LEFT JOIN students s ON s.student_id=p.student_id
+            WHERE p.billing_month IS NULL ORDER BY p.payment_date,p.payment_id')->fetchAll();
+    }
+
+    public static function reconcileBillingMonth(PDO $connection, int $paymentId, string $billingMonth, int $adminUserId): void
+    {
+        $month=self::normalizeBillingMonth($billingMonth);
+        if($paymentId<1||$month===null) throw new DomainException('Choose a valid payment and billing month.');
+        $connection->beginTransaction();
+        try {
+            self::assertAdmin($connection,$adminUserId);
+            $q=$connection->prepare('SELECT payment_id,student_id,amount,billing_month FROM payments WHERE payment_id=:id FOR UPDATE');$q->execute(['id'=>$paymentId]);$payment=$q->fetch();
+            if(!$payment||$payment['billing_month']!==null)throw new DomainException('This payment is no longer available for reconciliation.');
+            $bill=self::lockOrCreateMonthlyBill($connection,(int)$payment['student_id'],$month);
+            $totals=$connection->prepare('SELECT COALESCE(SUM(CASE WHEN payment_status=\'Paid\' THEN amount ELSE 0 END),0) paid,COALESCE(SUM(CASE WHEN payment_status=\'Pending\' THEN amount ELSE 0 END),0) pending FROM payments WHERE student_id=:sid AND billing_month=:month');
+            $totals->execute(['sid'=>$payment['student_id'],'month'=>$month]);$tot=$totals->fetch();
+            $limit=self::moneyToCents((string)$bill['monthly_rent']);$requested=self::moneyToCents((string)$payment['amount']);$reserved=self::moneyToCents((string)$tot['paid'])+self::moneyToCents((string)$tot['pending']);
+            if($requested+$reserved>$limit)throw new DomainException('The selected month does not have enough confirmed rent balance for this payment. No records were changed.');
+            $u=$connection->prepare('UPDATE payments SET billing_month=:month,billing_month_reconciled_at=CURRENT_TIMESTAMP,billing_month_reconciled_by=:admin_id WHERE payment_id=:id AND billing_month IS NULL');$u->execute(['month'=>$month,'admin_id'=>$adminUserId,'id'=>$paymentId]);
+            if($u->rowCount()!==1)throw new DomainException('The payment changed during reconciliation.');
+            $connection->commit();
+        } catch(Throwable $e) {if($connection->inTransaction())$connection->rollBack();throw $e;}
+    }
+
     public static function getDuplicateStudentGroups(PDO $connection): array
     {
         return $connection->query(
@@ -429,7 +490,8 @@ class Payment
         string $billingMonth
     ): array {
         $studentQuery = $connection->prepare(
-            'SELECT s.student_id, s.room_number, room.monthly_rent
+            'SELECT s.student_id, s.room_number, s.occupancy_type, s.agreed_monthly_rent,
+                    s.agreed_room_rent, room.monthly_rent AS room_monthly_rent
              FROM students AS s
              LEFT JOIN rooms AS room ON room.room_number = s.room_number
              WHERE s.student_id = :student_id
@@ -440,9 +502,12 @@ class Payment
         if ($student === false) {
             throw new DomainException('The selected student no longer exists.');
         }
+        if (Student::getCurrentRoomAssignmentState($connection, $studentId)['under_review']) {
+            throw new DomainException('Payment submission is unavailable until the room assignment is confirmed by an administrator.');
+        }
 
         $billQuery = $connection->prepare(
-            'SELECT monthly_rent
+            'SELECT monthly_rent, occupancy_type, room_monthly_rent
              FROM student_monthly_bills
              WHERE student_id = :student_id AND billing_month = :billing_month
              FOR UPDATE'
@@ -455,27 +520,37 @@ class Payment
         if ($bill !== false) {
             return $bill;
         }
-        if ($student['room_number'] === null || $student['monthly_rent'] === null) {
-            throw new DomainException('The selected student must have a valid assigned room with monthly rent.');
+        if ($student['room_number'] === null || $student['occupancy_type'] === null || $student['agreed_monthly_rent'] === null) {
+            throw new DomainException('An administrator must confirm your room and rental agreement before payments can be submitted.');
         }
 
+        $studentRent = $student['agreed_monthly_rent'];
+        $fullRoomRent = $student['agreed_room_rent'];
+
         $insertBill = $connection->prepare(
-            'INSERT INTO student_monthly_bills (student_id, billing_month, monthly_rent)
-             VALUES (:student_id, :billing_month, :monthly_rent)'
+            'INSERT INTO student_monthly_bills (student_id, billing_month, monthly_rent, occupancy_type, room_monthly_rent)
+             VALUES (:student_id, :billing_month, :monthly_rent, :occupancy_type, :room_monthly_rent)'
         );
         $insertBill->execute([
             'student_id' => $studentId,
             'billing_month' => $billingMonth,
-            'monthly_rent' => $student['monthly_rent'],
+            'monthly_rent' => $studentRent,
+            'occupancy_type' => $student['occupancy_type'],
+            'room_monthly_rent' => $fullRoomRent,
         ]);
 
-        return ['monthly_rent' => $student['monthly_rent']];
+        return ['monthly_rent' => $studentRent, 'occupancy_type' => $student['occupancy_type'], 'room_monthly_rent' => $fullRoomRent];
     }
 
     private static function validateSubmission(PDO $connection, array $payment): array
     {
-        if (!in_array($payment['payment_method'] ?? null, self::methods(), true)) {
+        $method = $payment['payment_method'] ?? null;
+        if (!in_array($method, self::methods(), true)) {
             throw new DomainException('Select Cash or GCash as the payment method.');
+        }
+        $reference = trim((string) ($payment['reference_number'] ?? ''));
+        if ($method === 'GCash' && (strlen($reference) < 6 || strlen($reference) > 100)) {
+            throw new DomainException('Enter a valid GCash reference number (6–100 characters).');
         }
         if (!isset($payment['amount'])
             || !is_string($payment['amount'])
@@ -501,6 +576,7 @@ class Payment
         return [
             'amount_cents' => self::moneyToCents($payment['amount']),
             'billing_month' => $billingMonth,
+            'reference_number' => $method === 'GCash' ? $reference : null,
         ];
     }
 
@@ -579,10 +655,10 @@ class Payment
         $statement = $connection->prepare(
             'INSERT INTO payments
                 (student_id, amount, payment_date, submitted_at, billing_month,
-                 payment_method, payment_source, payment_status)
+                 payment_method, payment_source, payment_status, reference_number)
              VALUES
                 (:student_id, :amount, :payment_date, CURRENT_TIMESTAMP, :billing_month,
-                 :payment_method, :payment_source, \'Pending\')'
+                 :payment_method, :payment_source, \'Pending\', :reference_number)'
         );
         $statement->execute([
             'student_id' => $studentId,
@@ -591,6 +667,7 @@ class Payment
             'billing_month' => $billingMonth,
             'payment_method' => $payment['payment_method'],
             'payment_source' => $source,
+            'reference_number' => $validated['reference_number'],
         ]);
     }
 
