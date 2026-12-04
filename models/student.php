@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/admin_notification.php';
 
 class Student
 {
@@ -16,26 +17,501 @@ class Student
                 && filter_var($emailAddress, FILTER_VALIDATE_EMAIL) !== false);
     }
 
+    public static function isValidContactNumber(string $contactNumber): bool
+    {
+        $digits = preg_match_all('/[0-9]/', $contactNumber);
+        return $contactNumber !== ''
+            && strlen($contactNumber) <= 20
+            && preg_match('/\A[0-9+(). -]{7,20}\z/', $contactNumber) === 1
+            && $digits !== false
+            && $digits >= 7;
+    }
+
+    public static function registerPublicRenter(
+        PDO $connection,
+        string $fullName,
+        string $emailAddress,
+        string $contactNumber,
+        string $username,
+        string $password,
+        int $selectedRoomId = 0
+    ): int {
+        require_once __DIR__ . '/room.php';
+        $fullName = trim($fullName);
+        $emailAddress = trim($emailAddress);
+        $contactNumber = trim($contactNumber);
+        $nameLength = preg_match_all('/./us', $fullName);
+        if ($fullName === '' || $nameLength === false || $nameLength > 100
+            || preg_match('/[\x00-\x1F\x7F]/', $fullName)) {
+            throw new DomainException('Enter a valid full name no longer than 100 characters.');
+        }
+        if (!self::isValidEmailAddress($emailAddress) || $emailAddress === '') {
+            throw new DomainException('Enter a valid email address.');
+        }
+        if (!self::isValidContactNumber($contactNumber)) {
+            throw new DomainException('Enter a contact number with at least 7 digits and no more than 20 characters.');
+        }
+        if (!self::isValidUsername($username)) {
+            throw new DomainException('Username must be 3-50 characters using letters, numbers, dots, underscores, or hyphens.');
+        }
+        if (strlen($password) < 12 || strlen($password) > 72) {
+            throw new DomainException('Password must be 12-72 bytes long.');
+        }
+
+        $passwordHash = password_hash($password, PASSWORD_DEFAULT);
+        if ($passwordHash === false) {
+            throw new RuntimeException('The password could not be secured.');
+        }
+
+        $connection->beginTransaction();
+        try {
+            if ($selectedRoomId > 0 && Room::find($connection, $selectedRoomId) === null) {
+                throw new DomainException('The selected room no longer exists. Choose a room again before registering.');
+            }
+
+            $duplicateStudent = $connection->prepare(
+                'SELECT student_id
+                 FROM students
+                 WHERE LOWER(TRIM(student_name)) = LOWER(TRIM(:student_name))
+                   AND TRIM(contact_number) = :contact_number
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $duplicateStudent->execute([
+                'student_name' => $fullName,
+                'contact_number' => $contactNumber,
+            ]);
+            if ($duplicateStudent->fetchColumn() !== false) {
+                throw new DomainException(
+                    'A student record with this name and contact number already exists. Contact the dormitory administrator to verify and link your existing record; a duplicate profile was not created.'
+                );
+            }
+
+            $accountConflict = $connection->prepare(
+                'SELECT user_id
+                 FROM users
+                 WHERE username = :username
+                    OR email_address = :email_address
+                    OR username = :email_as_username
+                    OR email_address = :username_as_email
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $accountConflict->execute([
+                'username' => $username,
+                'email_address' => $emailAddress,
+                'email_as_username' => $emailAddress,
+                'username_as_email' => $username,
+            ]);
+            if ($accountConflict->fetchColumn() !== false) {
+                throw new DomainException('That username or email address is already in use.');
+            }
+
+            $createUser = $connection->prepare(
+                'INSERT INTO users (
+                    username, full_name, email_address, password_hash, role, is_active, registration_status,
+                    registration_room_id
+                 ) VALUES (
+                    :username, :full_name, :email_address, :password_hash, \'student\', 1, \'Pending\',
+                    :registration_room_id
+                 )'
+            );
+            $createUser->execute([
+                'username' => $username,
+                'full_name' => $fullName,
+                'email_address' => $emailAddress,
+                'password_hash' => $passwordHash,
+                'registration_room_id' => $selectedRoomId > 0 ? $selectedRoomId : null,
+            ]);
+            $userId = (int) $connection->lastInsertId();
+
+            $createStudent = $connection->prepare(
+                'INSERT INTO students (user_id, student_name, contact_number, email_address)
+                 VALUES (:user_id, :student_name, :contact_number, :email_address)'
+            );
+            $createStudent->execute([
+                'user_id' => $userId,
+                'student_name' => $fullName,
+                'contact_number' => $contactNumber,
+                'email_address' => $emailAddress,
+            ]);
+            $studentId = (int) $connection->lastInsertId();
+            self::recordPortalNotification(
+                $connection,
+                $userId,
+                $studentId,
+                'Registration',
+                'Your account was created successfully. You can sign in now. Identity verification, booking approval, and residency are reviewed separately.',
+                null,
+                'Registration Submitted',
+                'registration:' . $userId
+            );
+            AdminNotification::recordForAdministrators(
+                $connection,
+                'Registration',
+                'New Student Registration',
+                $fullName . ' created a student account and is awaiting identity verification.',
+                $userId,
+                'registration:' . $userId
+            );
+
+            $connection->commit();
+            return $userId;
+        } catch (PDOException $exception) {
+            if ($connection->inTransaction()) {
+                $connection->rollBack();
+            }
+            if ($exception->getCode() === '23000' && (int) ($exception->errorInfo[1] ?? 0) === 1062) {
+                throw new DomainException('That username or email address is already in use.');
+            }
+            throw $exception;
+        } catch (Throwable $exception) {
+            if ($connection->inTransaction()) {
+                $connection->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    public static function getPendingPublicRegistrations(PDO $connection): array
+    {
+        return $connection->query(
+            'SELECT u.user_id, u.username, u.email_address, u.created_at, u.is_active,
+                    r.room_number AS selected_room_number,
+                    s.student_id, s.student_name, s.contact_number,
+                    (SELECT COUNT(*) FROM students AS linked WHERE linked.user_id = u.user_id) AS linked_student_count
+             FROM users AS u
+             LEFT JOIN students AS s ON s.user_id = u.user_id
+             LEFT JOIN rooms AS r ON r.room_id = u.registration_room_id
+             WHERE u.role = \'student\' AND u.registration_status = \'Pending\'
+             ORDER BY u.created_at, u.user_id'
+        )->fetchAll();
+    }
+
+    public static function getPublicRegistrationReviewHistory(PDO $connection): array
+    {
+        return $connection->query(
+            'SELECT registration_review_id, username, full_name, email_address,
+                    selected_room_number, registration_status, rejection_reason,
+                    reviewer_name, reviewed_at
+             FROM public_registration_review_history
+             ORDER BY reviewed_at DESC, registration_review_id DESC
+             LIMIT 100'
+        )->fetchAll();
+    }
+
+    public static function approvePublicRenterRegistration(
+        PDO $connection,
+        int $userId,
+        int $adminUserId
+    ): array {
+        if ($userId < 1) {
+            throw new DomainException('Select a valid pending renter registration.');
+        }
+        self::assertAdministrator($connection, $adminUserId);
+        $connection->beginTransaction();
+        try {
+            $registration = $connection->prepare(
+                'SELECT u.user_id, u.username, u.full_name, u.email_address,
+                        u.registration_room_id, u.is_active, s.student_id, s.student_name, s.contact_number,
+                        r.room_number AS selected_room_number,
+                        (SELECT COUNT(*) FROM students AS linked WHERE linked.user_id = u.user_id) AS linked_student_count
+                 FROM users AS u
+                 LEFT JOIN students AS s ON s.user_id = u.user_id
+                 LEFT JOIN rooms AS r ON r.room_id = u.registration_room_id
+                 WHERE u.user_id = :user_id
+                   AND u.role = \'student\'
+                   AND u.registration_status = \'Pending\'
+                 FOR UPDATE'
+            );
+            $registration->execute(['user_id' => $userId]);
+            $rows = $registration->fetchAll();
+            if (count($rows) !== 1 || (int) $rows[0]['linked_student_count'] !== 1
+                || $rows[0]['student_id'] === null) {
+                throw new DomainException('This registration is no longer pending or its student profile needs administrator review.');
+            }
+            $student = $rows[0];
+            $possibleDuplicate = $connection->prepare(
+                'SELECT student_id
+                 FROM students
+                 WHERE student_id <> :student_id
+                   AND LOWER(TRIM(student_name)) = LOWER(TRIM(:student_name))
+                   AND TRIM(contact_number) = :contact_number
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $possibleDuplicate->execute([
+                'student_id' => $student['student_id'],
+                'student_name' => $student['student_name'],
+                'contact_number' => $student['contact_number'],
+            ]);
+            if ($possibleDuplicate->fetchColumn() !== false) {
+                throw new DomainException('A matching student record now exists. Resolve the identity match before approving this account.');
+            }
+
+            $reviewedAt = (string) $connection->query('SELECT NOW()')->fetchColumn();
+            $approve = $connection->prepare(
+                'UPDATE users
+                 SET registration_status = \'Approved\',
+                     registration_reviewed_by = :admin_user_id,
+                     registration_reviewed_at = :reviewed_at,
+                     registration_rejection_reason = NULL
+                 WHERE user_id = :user_id
+                   AND role = \'student\'
+                   AND registration_status = \'Pending\''
+            );
+            $approve->execute([
+                'admin_user_id' => $adminUserId,
+                'reviewed_at' => $reviewedAt,
+                'user_id' => $userId,
+            ]);
+            if ($approve->rowCount() !== 1) {
+                throw new DomainException('This registration changed before approval. Review the current account status.');
+            }
+            $student['is_active'] = (int) $student['is_active'];
+            self::recordPublicRegistrationReview($connection, $student, $adminUserId, 'Approved', null, $reviewedAt);
+            $connection->commit();
+            return $student;
+        } catch (Throwable $exception) {
+            if ($connection->inTransaction()) {
+                $connection->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    public static function rejectPublicRenterRegistration(
+        PDO $connection,
+        int $userId,
+        int $adminUserId,
+        string $rejectionReason
+    ): array {
+        $rejectionReason = trim($rejectionReason);
+        $reasonLength = preg_match_all('/./us', $rejectionReason);
+        if ($userId < 1) {
+            throw new DomainException('Select a valid pending renter registration.');
+        }
+        if ($rejectionReason === '' || $reasonLength === false || $reasonLength > 1000
+            || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $rejectionReason)) {
+            throw new DomainException('Enter a customer-facing rejection reason of 1-1000 characters.');
+        }
+        self::assertAdministrator($connection, $adminUserId);
+        $connection->beginTransaction();
+        try {
+            $registration = $connection->prepare(
+                'SELECT u.user_id, u.username, u.full_name, u.email_address,
+                        u.registration_room_id, u.is_active, s.student_id, s.student_name,
+                        r.room_number AS selected_room_number,
+                        (SELECT COUNT(*) FROM students AS linked WHERE linked.user_id = u.user_id) AS linked_student_count
+                 FROM users AS u
+                 LEFT JOIN students AS s ON s.user_id = u.user_id
+                 LEFT JOIN rooms AS r ON r.room_id = u.registration_room_id
+                 WHERE u.user_id = :user_id
+                   AND u.role = \'student\'
+                   AND u.registration_status = \'Pending\'
+                 FOR UPDATE'
+            );
+            $registration->execute(['user_id' => $userId]);
+            $rows = $registration->fetchAll();
+            if (count($rows) !== 1 || (int) $rows[0]['linked_student_count'] !== 1
+                || $rows[0]['student_id'] === null) {
+                throw new DomainException('This registration is no longer pending or its student profile needs administrator review.');
+            }
+
+            $reviewedAt = (string) $connection->query('SELECT NOW()')->fetchColumn();
+            $reject = $connection->prepare(
+                'UPDATE users
+                 SET registration_status = \'Rejected\',
+                     registration_reviewed_by = :admin_user_id,
+                     registration_reviewed_at = :reviewed_at,
+                     registration_rejection_reason = :rejection_reason
+                 WHERE user_id = :user_id
+                   AND role = \'student\'
+                   AND registration_status = \'Pending\''
+            );
+            $reject->execute([
+                'admin_user_id' => $adminUserId,
+                'reviewed_at' => $reviewedAt,
+                'rejection_reason' => $rejectionReason,
+                'user_id' => $userId,
+            ]);
+            if ($reject->rowCount() !== 1) {
+                throw new DomainException('This registration changed before rejection. Review the current account status.');
+            }
+
+            $student = $rows[0];
+            self::recordPublicRegistrationReview(
+                $connection,
+                $student,
+                $adminUserId,
+                'Rejected',
+                $rejectionReason,
+                $reviewedAt
+            );
+            $connection->commit();
+            return $student;
+        } catch (Throwable $exception) {
+            if ($connection->inTransaction()) {
+                $connection->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    private static function recordPublicRegistrationReview(
+        PDO $connection,
+        array $registration,
+        int $adminUserId,
+        string $status,
+        ?string $rejectionReason,
+        string $reviewedAt
+    ): void {
+        $reviewer = $connection->prepare(
+            'SELECT COALESCE(NULLIF(full_name, \'\'), username)
+             FROM users
+             WHERE user_id = :user_id AND role = \'admin\' AND is_active = 1'
+        );
+        $reviewer->execute(['user_id' => $adminUserId]);
+        $reviewerName = $reviewer->fetchColumn();
+        if (!is_string($reviewerName) || $reviewerName === '') {
+            throw new DomainException('The reviewing administrator could not be identified.');
+        }
+
+        $history = $connection->prepare(
+            'INSERT INTO public_registration_review_history (
+                user_id, username, full_name, email_address, selected_room_number,
+                registration_status, rejection_reason, reviewer_id, reviewer_name, reviewed_at
+             ) VALUES (
+                :user_id, :username, :full_name, :email_address, :selected_room_number,
+                :registration_status, :rejection_reason, :reviewer_id, :reviewer_name, :reviewed_at
+             )'
+        );
+        $history->execute([
+            'user_id' => $registration['user_id'],
+            'username' => $registration['username'],
+            'full_name' => $registration['full_name'] ?: $registration['student_name'],
+            'email_address' => $registration['email_address'],
+            'selected_room_number' => $registration['selected_room_number'],
+            'registration_status' => $status,
+            'rejection_reason' => $rejectionReason,
+            'reviewer_id' => $adminUserId,
+            'reviewer_name' => $reviewerName,
+            'reviewed_at' => $reviewedAt,
+        ]);
+
+        $notificationTitle = $status === 'Approved'
+            ? 'Identity Verification Approved'
+            : 'Identity Verification Rejected';
+        $notificationMessage = $status === 'Approved'
+            ? 'Your identity has been successfully verified by dormitory management. You may now continue with your booking process.'
+            : 'Your identity verification could not be approved. Reason: ' . $rejectionReason
+                . ' Please update your identity information and contact dormitory management if you need assistance.';
+        self::recordPortalNotification(
+            $connection,
+            (int) $registration['user_id'],
+            (int) $registration['student_id'],
+            'Identity verification',
+            $notificationMessage,
+            null,
+            $notificationTitle,
+            'identity:' . strtolower($status) . ':' . (int) $registration['user_id']
+        );
+    }
+
     public static function getStats(PDO $connection): array
     {
         return $connection->query(
             'SELECT
+                (SELECT COUNT(*) FROM users WHERE role = \'student\') AS total_accounts,
+                (SELECT COUNT(*) FROM users WHERE role = \'student\' AND registration_status IS NOT NULL) AS registered_customers,
                 COUNT(DISTINCT s.student_id) AS total_students,
-                COUNT(DISTINCT CASE WHEN u.is_active = 1 THEN s.student_id END) AS active_students,
-                COUNT(DISTINCT CASE WHEN u.is_active = 0 THEN s.student_id END) AS inactive_students,
-                COUNT(DISTINCT CASE WHEN s.residency_status IN (\'Active\', \'Active Resident\') THEN s.student_id END) AS residents_active,
-                COUNT(DISTINCT CASE WHEN s.residency_status IN (\'Pending\', \'Pending Move-in\') THEN s.student_id END) AS residents_pending,
+                COUNT(DISTINCT CASE WHEN s.is_active = 1 THEN s.student_id END) AS active_students,
+                COUNT(DISTINCT CASE WHEN s.is_active = 0 THEN s.student_id END) AS inactive_students,
+                COUNT(DISTINCT CASE WHEN s.is_active_resident = 1 THEN s.student_id END) AS residents_active,
+                COUNT(DISTINCT CASE
+                    WHEN s.is_active_resident = 0
+                     AND (s.residency_status IS NULL OR s.residency_status NOT IN (\'Inactive\', \'Moved Out\'))
+                     AND (s.residency_status IN (\'Pending\', \'Pending Move-in\') OR s.has_reservation = 1)
+                    THEN s.student_id END) AS residents_pending,
                 COUNT(DISTINCT CASE WHEN s.residency_status IN (\'Inactive\', \'Moved Out\') THEN s.student_id END) AS residents_inactive,
-                COUNT(DISTINCT CASE WHEN s.residency_status IS NULL THEN s.student_id END) AS residency_needs_review,
-                COUNT(DISTINCT b.student_id) AS students_with_bookings
-             FROM students AS s
-             INNER JOIN users AS u ON u.user_id = s.user_id AND u.role = \'student\'
-             INNER JOIN (
-                SELECT user_id, COUNT(*) AS linked_count FROM students
-                WHERE user_id IS NOT NULL GROUP BY user_id
-             ) AS links ON links.user_id = u.user_id AND links.linked_count = 1
-             LEFT JOIN bookings AS b ON b.student_id = s.student_id'
+                COUNT(DISTINCT CASE WHEN s.residency_status IS NULL AND s.has_reservation = 0 THEN s.student_id END) AS residency_needs_review,
+                COUNT(DISTINCT CASE WHEN s.has_any_booking = 1 THEN s.student_id END) AS students_with_bookings
+             FROM (
+                SELECT s.student_id, s.residency_status, u.is_active,
+                    EXISTS (
+                        SELECT 1 FROM bookings AS booking
+                        WHERE booking.student_id = s.student_id AND booking.booking_status = \'Approved\'
+                          AND (COALESCE(booking.check_in_date, booking.booking_date) >= CURDATE()
+                               OR COALESCE(booking.check_out_date, \'9999-12-31\') > CURDATE())
+                    ) AS has_reservation,
+                    EXISTS (
+                        SELECT 1 FROM bookings AS booking
+                        WHERE booking.student_id = s.student_id
+                    ) AS has_any_booking,
+                    CASE WHEN u.is_active = 1
+                         AND (u.registration_status IS NULL OR u.registration_status = \'Approved\')
+                         AND s.residency_status IN (\'Active\', \'Active Resident\')
+                         AND s.occupancy_type IS NOT NULL AND s.agreed_monthly_rent IS NOT NULL
+                         AND (s.move_in_date IS NULL OR s.move_in_date <= CURDATE())
+                         AND (s.move_out_date IS NULL OR s.move_out_date > CURDATE())
+                         AND room.room_id IS NOT NULL
+                         AND (
+                            u.registration_status IS NULL OR EXISTS (
+                                SELECT 1 FROM bookings AS booking
+                                WHERE booking.student_id = s.student_id
+                                  AND booking.booking_status = \'Approved\'
+                                  AND booking.room_id = room.room_id
+                                  AND booking.occupancy_type = s.occupancy_type
+                                  AND COALESCE(booking.check_in_date, booking.booking_date) <= COALESCE(s.move_in_date, CURDATE())
+                                  AND (booking.check_out_date IS NULL OR booking.check_out_date > COALESCE(s.move_in_date, CURDATE()))
+                                  AND COALESCE(booking.check_in_date, booking.booking_date) <= CURDATE()
+                                  AND (booking.check_out_date IS NULL OR booking.check_out_date > CURDATE())
+                            )
+                         )
+                         THEN 1 ELSE 0 END AS is_active_resident
+                FROM students AS s
+                INNER JOIN users AS u ON u.user_id = s.user_id AND u.role = \'student\'
+                INNER JOIN (
+                    SELECT user_id FROM students WHERE user_id IS NOT NULL
+                    GROUP BY user_id HAVING COUNT(*) = 1
+                ) AS links ON links.user_id = u.user_id
+                LEFT JOIN rooms AS room ON room.room_number = s.room_number
+             ) AS s'
         )->fetch();
+    }
+
+    public static function getRecentAccounts(PDO $connection, int $limit = 8): array
+    {
+        $limit = max(1, min(25, $limit));
+        return $connection->query(
+            'SELECT u.user_id, u.username,
+                    COALESCE(NULLIF(student.student_name, \'\'), NULLIF(u.full_name, \'\'), u.username) AS name,
+                    CASE
+                        WHEN student.room_number IS NOT NULL AND student.room_number <> \'\'
+                            THEN CONCAT(\'Room \', student.room_number, \' · assigned\')
+                        WHEN preferred_room.room_number IS NOT NULL
+                            THEN CONCAT(\'Room \', preferred_room.room_number, \' · preference\')
+                        ELSE \'Not assigned\'
+                    END AS room_label,
+                    DATE_FORMAT(u.created_at, \'%b %e, %Y\') AS date_joined,
+                    CASE u.registration_status
+                        WHEN \'Approved\' THEN \'Verified\'
+                        WHEN \'Pending\' THEN \'Pending verification\'
+                        WHEN \'Rejected\' THEN \'Rejected\'
+                        ELSE \'Legacy account\'
+                    END AS identity_status,
+                    u.is_active
+             FROM users AS u
+             LEFT JOIN (
+                SELECT user_id, MIN(student_id) AS student_id
+                FROM students WHERE user_id IS NOT NULL GROUP BY user_id
+             ) AS linked ON linked.user_id = u.user_id
+             LEFT JOIN students AS student ON student.student_id = linked.student_id
+             LEFT JOIN rooms AS preferred_room ON preferred_room.room_id = u.registration_room_id
+             WHERE u.role = \'student\'
+             ORDER BY u.created_at DESC, u.user_id DESC
+             LIMIT ' . $limit
+        )->fetchAll();
     }
 
     public static function getStudents(PDO $connection, string $search = '', string $status = ''): array
@@ -56,6 +532,9 @@ class Student
                 u.username AS account_username,
                 u.role AS account_role,
                 u.is_active AS account_is_active,
+                u.registration_status AS account_registration_status,
+                u.registration_rejection_reason AS account_rejection_reason,
+                u.registration_reviewed_at AS account_identity_reviewed_at,
                 u.created_at AS account_created_at,
                 (
                     SELECT COUNT(*)
@@ -101,6 +580,185 @@ class Student
         return $statement->fetchAll();
     }
 
+    public static function isActiveResidentForUser(PDO $connection, int $userId): bool
+    {
+        $statement = $connection->prepare(
+            'SELECT s.student_id
+             FROM students AS s
+             INNER JOIN users AS u
+               ON u.user_id = s.user_id
+              AND u.role = \'student\'
+              AND u.is_active = 1
+             INNER JOIN rooms AS room
+               ON room.room_number = s.room_number
+             WHERE u.user_id = :user_id
+               AND s.residency_status IN (\'Active\', \'Active Resident\')
+               AND s.occupancy_type IS NOT NULL
+               AND s.agreed_monthly_rent IS NOT NULL
+               AND (s.move_in_date IS NULL OR s.move_in_date <= CURDATE())
+               AND (s.move_out_date IS NULL OR s.move_out_date > CURDATE())
+               AND (u.registration_status IS NULL OR u.registration_status = \'Approved\')
+               AND (
+                    u.registration_status IS NULL
+                    OR EXISTS (
+                        SELECT 1
+                        FROM bookings AS booking
+                        WHERE booking.student_id = s.student_id
+                          AND booking.booking_status = \'Approved\'
+                          AND booking.room_id = room.room_id
+                          AND booking.occupancy_type = s.occupancy_type
+                          AND COALESCE(booking.check_in_date, booking.booking_date) <= COALESCE(s.move_in_date, CURDATE())
+                          AND (booking.check_out_date IS NULL OR booking.check_out_date > COALESCE(s.move_in_date, CURDATE()))
+                          AND COALESCE(booking.check_in_date, booking.booking_date) <= CURDATE()
+                          AND (booking.check_out_date IS NULL OR booking.check_out_date > CURDATE())
+                    )
+               )
+               AND (
+                    SELECT COUNT(*)
+                    FROM students AS linked
+                    WHERE linked.user_id = u.user_id
+               ) = 1
+             LIMIT 1'
+        );
+        $statement->execute(['user_id' => $userId]);
+
+        return $statement->fetchColumn() !== false;
+    }
+
+    public static function assertActiveResidentForUser(PDO $connection, int $userId): void
+    {
+        if (!self::isActiveResidentForUser($connection, $userId)) {
+            throw new DomainException('This feature is available only after identity verification, room assignment, and move-in are confirmed.');
+        }
+    }
+
+    public static function recordPortalNotification(
+        PDO $connection,
+        int $userId,
+        int $studentId,
+        string $type,
+        string $message,
+        ?int $relatedId,
+        ?string $title = null,
+        ?string $deduplicationKey = null
+    ): void {
+        $allowedTypes = [
+            'Registration', 'Identity verification', 'Booking', 'Room assignment', 'Move-in',
+            'Monthly billing', 'Payment', 'Payment reminder', 'Maintenance',
+        ];
+        $title = trim((string) $title);
+        if ($title === '') {
+            $title = match ($type) {
+                'Identity verification' => 'Identity Verification Update',
+                'Booking' => 'Booking Update',
+                'Room assignment' => 'Room Assignment Update',
+                'Move-in' => 'Move-in Confirmed',
+                'Monthly billing' => 'Monthly Rent Bill Available',
+                'Payment' => 'Payment Update',
+                'Payment reminder' => 'Rent Payment Reminder',
+                'Maintenance' => 'Maintenance Request Update',
+                default => 'Account Update',
+            };
+        }
+        $deduplicationKey = $deduplicationKey ?? hash(
+            'sha256',
+            implode('|', [$userId, $studentId, $type, $relatedId ?? '', $title, $message])
+        );
+        if ($userId < 1 || $studentId < 1 || !in_array($type, $allowedTypes, true)
+            || trim($message) === '' || mb_strlen($message, 'UTF-8') > 1000
+            || mb_strlen($title, 'UTF-8') > 150 || $deduplicationKey === ''
+            || strlen($deduplicationKey) > 190) {
+            throw new DomainException('The student notification could not be recorded.');
+        }
+
+        $connection->exec("SET time_zone = '+08:00'");
+        $statement = $connection->prepare(
+            'INSERT INTO student_portal_notifications
+                (user_id, student_id, notification_type, title, message, related_id, deduplication_key)
+             VALUES
+                (:user_id, :student_id, :notification_type, :title, :message, :related_id, :deduplication_key)
+             ON DUPLICATE KEY UPDATE notification_id = notification_id'
+        );
+        $statement->execute([
+            'user_id' => $userId,
+            'student_id' => $studentId,
+            'notification_type' => $type,
+            'title' => $title,
+            'message' => $message,
+            'related_id' => $relatedId,
+            'deduplication_key' => $deduplicationKey,
+        ]);
+    }
+
+    public static function getPortalNotifications(
+        PDO $connection,
+        int $userId,
+        int $limit = 8,
+        int $offset = 0,
+        bool $unreadOnly = false
+    ): array
+    {
+        $limit = max(1, min(100, $limit));
+        $offset = max(0, $offset);
+        $unreadFilter = $unreadOnly ? ' AND read_at IS NULL' : '';
+        $statement = $connection->prepare(
+            'SELECT notification_id, notification_type, title, message, related_id, created_at, read_at
+             FROM student_portal_notifications
+             WHERE user_id = :user_id
+               ' . $unreadFilter . '
+             ORDER BY created_at DESC, notification_id DESC
+             LIMIT ' . $limit . ' OFFSET ' . $offset
+        );
+        $statement->execute(['user_id' => $userId]);
+
+        return $statement->fetchAll();
+    }
+
+    public static function getUnreadPortalNotificationCount(PDO $connection, int $userId): int
+    {
+        $statement = $connection->prepare(
+            'SELECT COUNT(*)
+             FROM student_portal_notifications
+             WHERE user_id = :user_id AND read_at IS NULL'
+        );
+        $statement->execute(['user_id' => $userId]);
+        return (int) $statement->fetchColumn();
+    }
+
+    public static function getPortalNotificationCount(PDO $connection, int $userId): int
+    {
+        $statement = $connection->prepare(
+            'SELECT COUNT(*)
+             FROM student_portal_notifications
+             WHERE user_id = :user_id'
+        );
+        $statement->execute(['user_id' => $userId]);
+        return (int) $statement->fetchColumn();
+    }
+
+    public static function markPortalNotificationRead(PDO $connection, int $userId, int $notificationId): void
+    {
+        $statement = $connection->prepare(
+            'UPDATE student_portal_notifications
+             SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
+             WHERE notification_id = :notification_id AND user_id = :user_id'
+        );
+        $statement->execute([
+            'notification_id' => $notificationId,
+            'user_id' => $userId,
+        ]);
+    }
+
+    public static function markAllPortalNotificationsRead(PDO $connection, int $userId): void
+    {
+        $statement = $connection->prepare(
+            'UPDATE student_portal_notifications
+             SET read_at = CURRENT_TIMESTAMP
+             WHERE user_id = :user_id AND read_at IS NULL'
+        );
+        $statement->execute(['user_id' => $userId]);
+    }
+
     public static function residencyStatuses(): array
     {
         return ['Pending Move-in', 'Active Resident', 'Moved Out'];
@@ -109,10 +767,10 @@ class Student
     public static function residencyLabel(?string $status): string
     {
         return match ($status) {
-            'Active', 'Active Resident' => 'Active Resident',
-            'Pending', 'Pending Move-in' => 'Pending Move-in',
-            'Inactive', 'Moved Out' => 'Moved Out',
-            default => 'Needs Review',
+            'Active', 'Active Resident' => 'Active resident',
+            'Pending', 'Pending Move-in' => 'Reserved',
+            'Inactive', 'Moved Out' => 'Former resident',
+            default => 'Not yet a resident',
         };
     }
 
@@ -283,17 +941,12 @@ class Student
         if (!in_array($profile['gender'] ?? null, ['Female', 'Male', 'Non-binary', 'Prefer not to say'], true)) {
             throw new DomainException('Select a valid gender option.');
         }
-        foreach (['date_of_birth', 'move_in_date'] as $dateKey) {
-            if (!self::isValidDate((string) ($profile[$dateKey] ?? ''))) {
-                throw new DomainException('Enter a valid ' . ($dateKey === 'date_of_birth' ? 'date of birth' : 'move-in date') . '.');
-            }
+        if (!self::isValidDate((string) ($profile['date_of_birth'] ?? ''))) {
+            throw new DomainException('Enter a valid date of birth.');
         }
         $today = (string) $connection->query('SELECT CURDATE()')->fetchColumn();
         if ((string) $profile['date_of_birth'] >= $today) {
             throw new DomainException('Date of birth must be earlier than today.');
-        }
-        if (($profile['residency_status'] ?? null) === 'Active Resident' && (string) $profile['move_in_date'] > $today) {
-            throw new DomainException('An active resident cannot have a future move-in date.');
         }
         foreach (['contact_number' => 20, 'home_address' => 500, 'school_name' => 200, 'course_program' => 200, 'year_level' => 50,
             'emergency_contact_person' => 150, 'emergency_contact_relationship' => 100, 'emergency_contact_number' => 30] as $key => $max) {
@@ -308,29 +961,16 @@ class Student
         if (!self::isValidUsername($username)) throw new DomainException('Username must be 3-50 characters using letters, numbers, dots, underscores, or hyphens.');
         if (strlen($password) < 12 || strlen($password) > 72) throw new DomainException('Passwords must be 12-72 bytes long.');
         if (!in_array($profile['occupancy_type'] ?? null, Room::occupancyTypes(), true)) throw new DomainException('Select Private Room or Shared Room.');
-        if (!in_array($profile['residency_status'] ?? null, self::residencyStatuses(), true)) throw new DomainException('Select a valid residency status.');
 
         $passwordHash = password_hash($password, PASSWORD_DEFAULT);
         if ($passwordHash === false) throw new RuntimeException('The student password could not be hashed.');
         $connection->beginTransaction();
         try {
-            $placement = null;
             $roomId = (int) ($profile['room_id'] ?? 0);
-            if ($roomId < 1) throw new DomainException('Select a valid room assignment.');
-            if ($profile['residency_status'] !== 'Moved Out') {
-                $placement = Room::assertCanAllocate(
-                    $connection,
-                    $roomId,
-                    $profile['occupancy_type'],
-                    $profile['move_in_date']
-                );
-            } else {
-                $roomQuery = $connection->prepare('SELECT room_id, room_number, monthly_rent FROM rooms WHERE room_id = :room_id FOR UPDATE');
-                $roomQuery->execute(['room_id' => $roomId]);
-                $placement = $roomQuery->fetch();
-                if (!$placement) throw new DomainException('The selected room no longer exists.');
-                $placement['student_monthly_rent'] = Room::calculateStudentRent((string) $placement['monthly_rent'], $profile['occupancy_type']);
-            }
+            if ($roomId < 1) throw new DomainException('Select a room preference.');
+            $roomQuery = $connection->prepare('SELECT room_id FROM rooms WHERE room_id = :room_id');
+            $roomQuery->execute(['room_id' => $roomId]);
+            if ($roomQuery->fetchColumn() === false) throw new DomainException('The selected room no longer exists.');
             $duplicate = $connection->prepare('SELECT student_id FROM students WHERE LOWER(TRIM(student_name)) = LOWER(TRIM(:name)) AND contact_number <=> :contact LIMIT 1 FOR UPDATE');
             $duplicate->execute(['name' => $fullName, 'contact' => $profile['contact_number']]);
             if ($duplicate->fetchColumn() !== false) throw new DomainException('A student with this name and contact number already exists. Review and link the verified legacy record instead.');
@@ -338,22 +978,26 @@ class Student
             $accountConflict->execute(['username' => $username, 'email' => $email]);
             if ($accountConflict->fetchColumn() !== false) throw new DomainException('That username or email address is already in use.');
 
-            $user = $connection->prepare('INSERT INTO users (username, full_name, email_address, password_hash, role, is_active) VALUES (:username, :full_name, :email, :password_hash, \'student\', 1)');
-            $user->execute(['username' => $username, 'full_name' => $fullName, 'email' => $email, 'password_hash' => $passwordHash]);
+            $user = $connection->prepare('INSERT INTO users
+                (username, full_name, email_address, password_hash, role, is_active, registration_status, registration_room_id)
+                VALUES (:username, :full_name, :email, :password_hash, \'student\', 1, \'Pending\', :room_id)');
+            $user->execute([
+                'username' => $username,
+                'full_name' => $fullName,
+                'email' => $email,
+                'password_hash' => $passwordHash,
+                'room_id' => $roomId,
+            ]);
             $userId = (int) $connection->lastInsertId();
             $student = $connection->prepare(<<<'SQL'
                 INSERT INTO students (
                     user_id, student_name, first_name, middle_name, last_name, gender, date_of_birth,
                     contact_number, email_address, home_address, school_name, course_program, year_level,
-                    emergency_contact_person, emergency_contact_relationship, emergency_contact_number,
-                    room_number, residency_status, occupancy_type, move_in_date, move_out_date,
-                    agreed_room_rent, agreed_monthly_rent
+                    emergency_contact_person, emergency_contact_relationship, emergency_contact_number
                 ) VALUES (
                     :user_id, :student_name, :first_name, :middle_name, :last_name, :gender, :date_of_birth,
                     :contact_number, :email_address, :home_address, :school_name, :course_program, :year_level,
-                    :emergency_contact_person, :emergency_contact_relationship, :emergency_contact_number,
-                    :room_number, :residency_status, :occupancy_type, :move_in_date, :move_out_date,
-                    :agreed_room_rent, :agreed_monthly_rent
+                    :emergency_contact_person, :emergency_contact_relationship, :emergency_contact_number
                 )
             SQL);
             $student->execute([
@@ -363,17 +1007,9 @@ class Student
                 'contact_number' => $profile['contact_number'], 'email_address' => $email, 'home_address' => $profile['home_address'],
                 'school_name' => $profile['school_name'], 'course_program' => $profile['course_program'], 'year_level' => $profile['year_level'],
                 'emergency_contact_person' => $profile['emergency_contact_person'], 'emergency_contact_relationship' => $profile['emergency_contact_relationship'],
-                'emergency_contact_number' => $profile['emergency_contact_number'], 'room_number' => $placement['room_number'],
-                'residency_status' => $profile['residency_status'], 'occupancy_type' => $profile['occupancy_type'],
-                'move_in_date' => $profile['move_in_date'], 'move_out_date' => $profile['residency_status'] === 'Moved Out' ? $profile['move_in_date'] : null,
-                'agreed_room_rent' => $placement['monthly_rent'], 'agreed_monthly_rent' => $placement['student_monthly_rent'],
+                'emergency_contact_number' => $profile['emergency_contact_number'],
             ]);
             $studentId = (int) $connection->lastInsertId();
-            $residency = $connection->prepare('INSERT INTO student_residency_history (student_id, old_status, new_status, effective_date, changed_by) VALUES (:student_id, NULL, :status, :effective_date, :admin_id)');
-            $residency->execute(['student_id' => $studentId, 'status' => $profile['residency_status'], 'effective_date' => $profile['move_in_date'], 'admin_id' => $adminUserId]);
-            $agreement = $connection->prepare('INSERT INTO student_rental_agreement_history (student_id, occupancy_type, room_monthly_rent, student_monthly_rent, effective_date, changed_by) VALUES (:student_id, :occupancy_type, :room_rent, :student_rent, :effective_date, :admin_id)');
-            $agreement->execute(['student_id' => $studentId, 'occupancy_type' => $profile['occupancy_type'], 'room_rent' => $placement['monthly_rent'], 'student_rent' => $placement['student_monthly_rent'], 'effective_date' => $profile['move_in_date'], 'admin_id' => $adminUserId]);
-            Room::refreshStatus($connection, $roomId);
             $connection->commit();
             return $studentId;
         } catch (Throwable $exception) {
@@ -515,6 +1151,9 @@ class Student
                 u.email_address AS account_email,
                 u.role AS account_role,
                 u.is_active AS account_is_active,
+                u.registration_status AS account_registration_status,
+                u.registration_rejection_reason AS account_rejection_reason,
+                u.registration_reviewed_at AS account_identity_reviewed_at,
                 u.created_at AS account_created_at,
                 (
                     SELECT COUNT(*)
@@ -547,7 +1186,13 @@ class Student
         }
         $connection->beginTransaction();
         try {
-            $query = $connection->prepare('SELECT student_id, user_id, student_name, room_number, occupancy_type, agreed_monthly_rent, residency_status, move_in_date, move_out_date FROM students WHERE student_id = :student_id FOR UPDATE');
+            $query = $connection->prepare('SELECT s.student_id, s.user_id, s.student_name, s.room_number,
+                    s.occupancy_type, s.agreed_monthly_rent, s.residency_status, s.move_in_date, s.move_out_date,
+                    u.registration_status, u.is_active
+                FROM students AS s
+                LEFT JOIN users AS u ON u.user_id = s.user_id AND u.role = \'student\'
+                WHERE s.student_id = :student_id
+                FOR UPDATE');
             $query->execute(['student_id' => $studentId]);
             $student = $query->fetch();
             if (!$student) throw new DomainException('The student record no longer exists.');
@@ -561,11 +1206,53 @@ class Student
                 if ($roomId < 1) throw new DomainException('The legacy room assignment must be resolved before recording residency.');
                 Room::assertCanAllocate($connection, $roomId, $student['occupancy_type'], $effectiveDate, '9999-12-31', $studentId);
             }
-            $update = $connection->prepare('UPDATE students SET residency_status = :status, move_in_date = CASE WHEN :is_moved_out = 1 THEN move_in_date ELSE :move_in_date END, move_out_date = CASE WHEN :is_moved_out_2 = 1 THEN :move_out_date ELSE NULL END WHERE student_id = :student_id');
+            if ($status === 'Active Resident' && $student['registration_status'] !== null) {
+                if ($student['registration_status'] !== 'Approved' || (int) $student['is_active'] !== 1) {
+                    throw new DomainException('Identity verification and active account access are required before confirming move-in.');
+                }
+                $approvedBooking = $connection->prepare(
+                    'SELECT booking_id
+                     FROM bookings
+                     WHERE student_id = :student_id
+                       AND booking_status = \'Approved\'
+                       AND room_id = :room_id
+                       AND occupancy_type = :occupancy_type
+                       AND COALESCE(check_in_date, booking_date) <= :move_in_date
+                       AND (check_out_date IS NULL OR check_out_date > :move_in_date)
+                     LIMIT 1
+                     FOR UPDATE'
+                );
+                $approvedBooking->execute([
+                    'student_id' => $studentId,
+                    'room_id' => $roomId,
+                    'occupancy_type' => $student['occupancy_type'],
+                    'move_in_date' => $effectiveDate,
+                ]);
+                if ($approvedBooking->fetchColumn() === false) {
+                    throw new DomainException('An approved booking covering the actual move-in date is required before confirming residency.');
+                }
+            }
+            $update = $connection->prepare('UPDATE students
+                SET residency_status = :status,
+                    move_in_date = CASE WHEN :is_moved_out = 1 THEN move_in_date ELSE :move_in_date END,
+                    move_out_date = CASE WHEN :is_moved_out_2 = 1 THEN :move_out_date ELSE move_out_date END
+                WHERE student_id = :student_id');
             $isMovedOut = $status === 'Moved Out' ? 1 : 0;
             $update->execute(['status' => $status, 'is_moved_out' => $isMovedOut, 'move_in_date' => $effectiveDate, 'is_moved_out_2' => $isMovedOut, 'move_out_date' => $effectiveDate, 'student_id' => $studentId]);
             $history = $connection->prepare('INSERT INTO student_residency_history (student_id, old_status, new_status, effective_date, changed_by) VALUES (:student_id, :old_status, :new_status, :effective_date, :admin_id)');
             $history->execute(['student_id' => $studentId, 'old_status' => $student['residency_status'], 'new_status' => $status, 'effective_date' => $effectiveDate, 'admin_id' => $adminUserId]);
+            if ($status === 'Active Resident'
+                && !in_array($student['residency_status'], ['Active', 'Active Resident'], true)
+                && $student['user_id'] !== null) {
+                self::recordPortalNotification(
+                    $connection,
+                    (int) $student['user_id'],
+                    $studentId,
+                    'Move-in',
+                    'Your move-in was confirmed. You are now recorded as an active resident.',
+                    null
+                );
+            }
             if ($student['room_number'] !== null) {
                 $roomQuery = $connection->prepare('SELECT room_id FROM rooms WHERE room_number = :room_number');
                 $roomQuery->execute(['room_number' => $student['room_number']]);
@@ -619,39 +1306,55 @@ class Student
     public static function getCurrentRoomAssignmentState(PDO $connection, int $studentId): array
     {
         $statement = $connection->prepare('SELECT s.room_number,s.occupancy_type,s.agreed_room_rent,s.agreed_monthly_rent,
-                s.move_in_date,s.move_out_date,room.room_id AS assigned_room_id
+                s.move_in_date,s.move_out_date,s.residency_status,room.room_id AS assigned_room_id
             FROM students s LEFT JOIN rooms room ON room.room_number=s.room_number
             WHERE s.student_id=:student_id');
         $statement->execute(['student_id' => $studentId]);
         $profile = $statement->fetch();
-        if (!$profile) return ['room_number' => null, 'room_exists' => false, 'approved_bookings' => [], 'conflicts' => [], 'under_review' => false];
+        if (!$profile) {
+            return ['room_number' => null, 'room_exists' => false, 'approved_bookings' => [], 'reservation_booking' => null, 'conflicts' => [], 'under_review' => false];
+        }
 
         $bookings = $connection->prepare('SELECT b.booking_id,b.room_id,r.room_number,b.occupancy_type,
                 b.room_monthly_rent,b.student_monthly_rent,COALESCE(b.check_in_date,b.booking_date) AS check_in_date,b.check_out_date
             FROM bookings b LEFT JOIN rooms r ON r.room_id=b.room_id
             WHERE b.student_id=:student_id AND b.booking_status=\'Approved\'
-              AND COALESCE(b.check_in_date,b.booking_date)<=CURDATE()
-              AND (b.check_out_date IS NULL OR b.check_out_date>CURDATE())
-            ORDER BY b.booking_id');
+              AND (COALESCE(b.check_in_date,b.booking_date)>=CURDATE()
+                   OR COALESCE(b.check_out_date,\'9999-12-31\')>CURDATE())
+            ORDER BY (COALESCE(b.check_in_date,b.booking_date)<=CURDATE()) DESC,
+                COALESCE(b.check_in_date,b.booking_date),b.booking_id DESC');
         $bookings->execute(['student_id' => $studentId]);
         $approved = $bookings->fetchAll();
         $conflicts = array_values(array_filter($approved, static function (array $booking) use ($profile): bool {
-            if ($profile['room_number'] === null || $profile['assigned_room_id'] === null
+            if ($profile['room_number'] === null) {
+                return in_array($profile['residency_status'], ['Active', 'Active Resident', 'Pending', 'Pending Move-in'], true);
+            }
+            if ($profile['assigned_room_id'] === null
                 || (string) $booking['room_number'] !== (string) $profile['room_number']) return true;
             if ($booking['occupancy_type'] !== $profile['occupancy_type']) return true;
-            if ($booking['check_in_date'] !== $profile['move_in_date']) return true;
-            if ($booking['check_out_date'] !== $profile['move_out_date']) return true;
+            if ($profile['move_in_date'] !== null
+                && ($booking['check_in_date'] > $profile['move_in_date']
+                    || ($booking['check_out_date'] !== null && $booking['check_out_date'] <= $profile['move_in_date']))) return true;
             if (($booking['room_monthly_rent'] === null) !== ($profile['agreed_room_rent'] === null)) return true;
             if ($profile['agreed_room_rent'] !== null && (float) $profile['agreed_room_rent'] !== (float) $booking['room_monthly_rent']) return true;
             if (($booking['student_monthly_rent'] === null) !== ($profile['agreed_monthly_rent'] === null)) return true;
             return $profile['agreed_monthly_rent'] !== null && (float) $profile['agreed_monthly_rent'] !== (float) $booking['student_monthly_rent'];
         }));
         $invalidAssignedRoom = $profile['room_number'] !== null && $profile['assigned_room_id'] === null;
+        $reservationBooking = null;
+        foreach ($approved as $booking) {
+            if ($profile['room_number'] !== null && (string) $booking['room_number'] === (string) $profile['room_number']) {
+                $reservationBooking = $booking;
+                break;
+            }
+            if ($reservationBooking === null) $reservationBooking = $booking;
+        }
 
         return [
             'room_number' => $profile['room_number'],
             'room_exists' => $profile['assigned_room_id'] !== null,
             'approved_bookings' => $approved,
+            'reservation_booking' => $reservationBooking,
             'conflicts' => $conflicts,
             'under_review' => $invalidAssignedRoom || $conflicts !== [],
         ];
@@ -681,12 +1384,26 @@ class Student
 
         $connection->beginTransaction();
         try {
-            $studentQuery = $connection->prepare('SELECT student_id,room_number,occupancy_type,agreed_room_rent,
-                    agreed_monthly_rent,move_in_date,move_out_date
-                FROM students WHERE student_id=:student_id FOR UPDATE');
+            $studentQuery = $connection->prepare('SELECT s.student_id,s.user_id,s.room_number,s.occupancy_type,
+                    s.agreed_room_rent,s.agreed_monthly_rent,s.move_in_date,s.move_out_date,s.residency_status,
+                    u.registration_status,u.is_active
+                FROM students AS s
+                LEFT JOIN users AS u ON u.user_id=s.user_id AND u.role=\'student\'
+                WHERE s.student_id=:student_id FOR UPDATE');
             $studentQuery->execute(['student_id' => $studentId]);
             $student = $studentQuery->fetch();
             if (!$student) throw new DomainException('The student record no longer exists.');
+            if ($student['registration_status'] !== null) {
+                if ($student['registration_status'] !== 'Approved') {
+                    throw new DomainException('Identity verification must be approved before assigning a room.');
+                }
+                if ((int) $student['is_active'] !== 1) {
+                    throw new DomainException('This account is disabled. Do not assign accommodation until an administrator restores access.');
+                }
+                if ($retainedBookingId < 1) {
+                    throw new DomainException('A matching approved booking is required before assigning a room to a registered customer.');
+                }
+            }
 
             $endDate = $checkOutDate ?? '9999-12-31';
             $bookingQuery = $connection->prepare('SELECT b.booking_id,b.room_id,r.room_number,b.occupancy_type,
@@ -739,8 +1456,12 @@ class Student
             $oldRoomQuery = $connection->prepare('SELECT room_id FROM rooms WHERE room_number=:room_number');
             $oldRoomQuery->execute(['room_number' => $student['room_number']]);
             $oldRoomId = (int) $oldRoomQuery->fetchColumn();
+            $assignmentResidencyStatus = in_array($student['residency_status'], ['Active', 'Active Resident'], true)
+                ? $student['residency_status']
+                : 'Pending Move-in';
             $updateStudent = $connection->prepare('UPDATE students SET room_number=:room_number,occupancy_type=:occupancy_type,
-                agreed_room_rent=:room_rent,agreed_monthly_rent=:student_rent,move_in_date=:check_in_date,move_out_date=:check_out_date
+                agreed_room_rent=:room_rent,agreed_monthly_rent=:student_rent,move_in_date=:check_in_date,move_out_date=:check_out_date,
+                residency_status=:residency_status
                 WHERE student_id=:student_id');
             $updateStudent->execute([
                 'room_number' => $room['room_number'],
@@ -749,8 +1470,23 @@ class Student
                 'student_rent' => $room['student_monthly_rent'],
                 'check_in_date' => $checkInDate,
                 'check_out_date' => $checkOutDate,
+                'residency_status' => $assignmentResidencyStatus,
                 'student_id' => $studentId,
             ]);
+            if ($assignmentResidencyStatus !== $student['residency_status']) {
+                $residencyHistory = $connection->prepare(
+                    'INSERT INTO student_residency_history
+                        (student_id, old_status, new_status, effective_date, changed_by)
+                     VALUES (:student_id, :old_status, :new_status, :effective_date, :admin_id)'
+                );
+                $residencyHistory->execute([
+                    'student_id' => $studentId,
+                    'old_status' => $student['residency_status'],
+                    'new_status' => $assignmentResidencyStatus,
+                    'effective_date' => $checkInDate,
+                    'admin_id' => $adminUserId,
+                ]);
+            }
             $agreementHistory = $connection->prepare('INSERT INTO student_rental_agreement_history
                 (student_id,occupancy_type,room_monthly_rent,student_monthly_rent,effective_date,changed_by)
                 VALUES (:student_id,:occupancy_type,:room_rent,:student_rent,:effective_date,:admin_id)');
@@ -778,6 +1514,16 @@ class Student
                 'cancelled_ids' => json_encode($cancelIds, JSON_THROW_ON_ERROR),
                 'decision_note' => $decisionNote, 'admin_id' => $adminUserId,
             ]);
+            if ($student['user_id'] !== null) {
+                self::recordPortalNotification(
+                    $connection,
+                    (int) $student['user_id'],
+                    $studentId,
+                    'Room assignment',
+                    'Room ' . $room['room_number'] . ' was assigned to you. Move-in still requires administrator confirmation.',
+                    null
+                );
+            }
             foreach (array_unique(array_filter(array_merge([$oldRoomId, $roomId], array_map(static fn(array $booking): int => (int) $booking['room_id'], $cancelledBookings)))) as $refreshRoomId) {
                 Room::refreshStatus($connection, (int) $refreshRoomId);
             }

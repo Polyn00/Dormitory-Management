@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/room_photo.php';
 
 class Room
 {
@@ -11,6 +12,8 @@ class Room
                 r.room_number,
                 LEAST(r.capacity, 2) AS capacity,
                 r.monthly_rent,
+                r.description,
+                r.amenities,
                 r.status AS stored_status,
                 COALESCE(occupancy.occupied_beds, 0) AS occupied_beds,
                 COALESCE(student_reservations.reserved_beds, 0)
@@ -48,7 +51,7 @@ class Room
                     COUNT(*) AS actual_occupants
                 FROM students
                 WHERE room_number IS NOT NULL AND room_number <> ''
-                  AND (residency_status = 'Active' OR residency_status IS NULL)
+                  AND (residency_status IN ('Active', 'Active Resident') OR residency_status IS NULL)
                   AND (move_in_date IS NULL OR move_in_date <= CURDATE())
                   AND (move_out_date IS NULL OR move_out_date > CURDATE())
                 GROUP BY room_number
@@ -59,7 +62,8 @@ class Room
                     SUM(CASE WHEN occupancy_type = 'Private Room' THEN 2 ELSE 0 END) AS private_beds,
                     SUM(CASE WHEN occupancy_type = 'Shared Room' THEN 1 ELSE 0 END) AS shared_beds
                 FROM students
-                WHERE residency_status = 'Pending' AND room_number IS NOT NULL AND room_number <> ''
+                WHERE residency_status IN ('Pending', 'Pending Move-in')
+                  AND room_number IS NOT NULL AND room_number <> ''
                   AND (move_in_date IS NULL OR move_in_date <= CURDATE())
                   AND (move_out_date IS NULL OR move_out_date > CURDATE())
                 GROUP BY room_number
@@ -83,7 +87,8 @@ class Room
                         SELECT 1 FROM students AS assigned
                         WHERE assigned.student_id = b.student_id
                           AND assigned.room_number = (SELECT room_number FROM rooms WHERE room_id = b.room_id)
-                          AND (assigned.residency_status IN ('Active', 'Pending') OR assigned.residency_status IS NULL)
+                          AND (assigned.residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
+                               OR assigned.residency_status IS NULL)
                           AND (assigned.move_out_date IS NULL OR assigned.move_out_date > CURDATE())
                       )
                     GROUP BY b.room_id, b.student_id
@@ -159,7 +164,8 @@ class Room
             FROM students
             WHERE room_number = :room_number
               AND student_id <> :exclude_student
-              AND (residency_status IN ('Active', 'Pending') OR residency_status IS NULL)
+              AND (residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
+                   OR residency_status IS NULL)
               AND (move_in_date IS NULL OR move_in_date < :range_end)
               AND (move_out_date IS NULL OR move_out_date > :range_start)
         SQL);
@@ -184,7 +190,8 @@ class Room
                   AND NOT EXISTS (
                     SELECT 1 FROM students s WHERE s.student_id = b.student_id
                       AND s.room_number = :room_number
-                      AND (s.residency_status IN ('Active', 'Pending') OR s.residency_status IS NULL)
+                      AND (s.residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
+                           OR s.residency_status IS NULL)
                       AND (s.move_out_date IS NULL OR s.move_out_date > :range_start)
                   )
                 GROUP BY b.student_id
@@ -235,7 +242,7 @@ class Room
                 SUM(CASE WHEN s.occupancy_type = 'Private Room' THEN 2 ELSE 1 END) AS assigned_beds,
                 GROUP_CONCAT(s.student_id ORDER BY s.student_id) AS student_ids
             FROM rooms r JOIN students s ON s.room_number = r.room_number
-            WHERE (s.residency_status = 'Active' OR s.residency_status IS NULL)
+            WHERE (s.residency_status IN ('Active', 'Active Resident') OR s.residency_status IS NULL)
               AND (s.move_in_date IS NULL OR s.move_in_date <= CURDATE())
               AND (s.move_out_date IS NULL OR s.move_out_date > CURDATE())
             GROUP BY r.room_id HAVING assigned_beds > LEAST(r.capacity, 2)
@@ -318,7 +325,7 @@ class Room
             'SELECT student_id, student_name, contact_number, residency_status, occupancy_type
              FROM students
              WHERE room_number = :room_number
-               AND (residency_status = \'Active\' OR residency_status IS NULL)
+               AND (residency_status IN (\'Active\', \'Active Resident\') OR residency_status IS NULL)
                AND (move_in_date IS NULL OR move_in_date <= CURDATE())
                AND (move_out_date IS NULL OR move_out_date > CURDATE())
              ORDER BY student_name, student_id'
@@ -386,14 +393,16 @@ class Room
         self::assertUniqueRoomNumber($connection, (string) $room['room_number']);
 
         $statement = $connection->prepare(
-            'INSERT INTO rooms (room_number, capacity, monthly_rent, status)
-             VALUES (:room_number, :capacity, :monthly_rent, :status)'
+            'INSERT INTO rooms (room_number, capacity, monthly_rent, status, description, amenities)
+             VALUES (:room_number, :capacity, :monthly_rent, :status, :description, :amenities)'
         );
         $statement->execute([
             'room_number' => $room['room_number'],
             'capacity' => $room['capacity'],
             'monthly_rent' => $room['monthly_rent'],
             'status' => $room['status'],
+            'description' => self::normalizePublicText((string) ($room['description'] ?? ''), 1500, 'Room description'),
+            'amenities' => self::normalizePublicText((string) ($room['amenities'] ?? ''), 2500, 'Room facilities'),
         ]);
     }
 
@@ -407,7 +416,7 @@ class Room
 
         try {
             $statement = $connection->prepare(
-                'SELECT room_number, capacity FROM rooms WHERE room_id = :room_id FOR UPDATE'
+                'SELECT room_number, capacity, description, amenities FROM rooms WHERE room_id = :room_id FOR UPDATE'
             );
             $statement->execute(['room_id' => $roomId]);
             $existingRoom = $statement->fetch();
@@ -438,13 +447,24 @@ class Room
 
             $update = $connection->prepare(
                 'UPDATE rooms
-                 SET room_number = :room_number, monthly_rent = :monthly_rent, status = :status
+                 SET room_number = :room_number, monthly_rent = :monthly_rent, status = :status,
+                     description = :description, amenities = :amenities
                  WHERE room_id = :room_id'
             );
             $update->execute([
                 'room_number' => $room['room_number'],
                 'monthly_rent' => $room['monthly_rent'],
                 'status' => $room['status'],
+                'description' => self::normalizePublicText(
+                    (string) ($room['description'] ?? $existingRoom['description'] ?? ''),
+                    1500,
+                    'Room description'
+                ),
+                'amenities' => self::normalizePublicText(
+                    (string) ($room['amenities'] ?? $existingRoom['amenities'] ?? ''),
+                    2500,
+                    'Room facilities'
+                ),
                 'room_id' => $roomId,
             ]);
 
@@ -478,6 +498,18 @@ class Room
         }
     }
 
+    private static function normalizePublicText(string $value, int $maxLength, string $label): ?string
+    {
+        $value = trim($value);
+        $length = preg_match_all('/./us', $value);
+        if ($length === false || $length > $maxLength
+            || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $value) === 1) {
+            throw new DomainException($label . ' is too long or contains invalid characters.');
+        }
+
+        return $value === '' ? null : $value;
+    }
+
     private static function assertUniqueRoomNumber(PDO $connection, string $roomNumber, int $excludeRoomId = 0): void
     {
         $statement = $connection->prepare(
@@ -495,7 +527,8 @@ class Room
             SELECT COALESCE(SUM(CASE WHEN occupancy_type = 'Private Room' THEN 2 ELSE 1 END), 0)
             FROM students
             WHERE room_number = :room_number
-              AND (residency_status IN ('Active', 'Pending') OR residency_status IS NULL)
+              AND (residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
+                   OR residency_status IS NULL)
               AND (move_in_date IS NULL OR move_in_date <= CURDATE())
               AND (move_out_date IS NULL OR move_out_date > CURDATE())
         SQL);
@@ -531,8 +564,10 @@ class Room
             }
 
             $delete = $connection->prepare('DELETE FROM rooms WHERE room_id = :room_id');
+            $roomPhotos = RoomPhoto::getForRoom($connection, $roomId);
             $delete->execute(['room_id' => $roomId]);
             $connection->commit();
+            RoomPhoto::deleteStoredFiles(array_column($roomPhotos, 'stored_filename'));
 
             return ['success' => true, 'message' => 'Room deleted.'];
         } catch (PDOException $exception) {

@@ -5,11 +5,14 @@ require_once __DIR__ . '/../models/database.php';
 require_once __DIR__ . '/../models/payment.php';
 require_once __DIR__ . '/../models/student.php';
 require_once __DIR__ . '/../models/maintenance.php';
+require_once __DIR__ . '/../models/booking.php';
 require_login('student');
 
 $connection = Database::connect();
 $portalUserId = (int) $_SESSION['user_id'];
 $portalStudent = Payment::getStudentForUser($connection, $portalUserId);
+$portalIsActiveResident = $portalStudent !== null
+    && Student::isActiveResidentForUser($connection, $portalUserId);
 $portalCsrf = $_SESSION['student_portal_csrf'] ?? '';
 if (!is_string($portalCsrf) || $portalCsrf === '') {
     $portalCsrf = bin2hex(random_bytes(32));
@@ -42,6 +45,9 @@ function render_student_header(string $title, string $subtitle, string $active, 
 {
     $pageTitle = $title; $pageSubtitle = $subtitle; $activePage = $active;
     $menuItems = $menu; $navigationLabel = 'Student navigation'; $userBadgeLabel = 'STUDENT';
+    $portalCsrf = is_string($_SESSION['student_portal_csrf'] ?? null)
+        ? $_SESSION['student_portal_csrf']
+        : '';
     include __DIR__ . '/../partials/header.php';
 }
 function render_student_footer(): void { include __DIR__ . '/../partials/student-footer.php'; }

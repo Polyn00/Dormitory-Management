@@ -5,6 +5,11 @@ $month = isset($_GET['billing_month']) && is_string($_GET['billing_month'])
     ? trim($_GET['billing_month'])
     : Payment::currentBillingMonth($connection);
 if (Payment::normalizeBillingMonth($month) === null) $month = Payment::currentBillingMonth($connection);
+$currentDate = Payment::currentDate($connection);
+$hasActualMoveIn = $portalStudent !== null
+    && is_string($portalStudent['move_in_date'] ?? null)
+    && $portalStudent['move_in_date'] <= $currentDate;
+$portalCanBill = $portalIsActiveResident && $hasActualMoveIn;
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'monthly_summary') {
     header('Content-Type: application/json; charset=utf-8');
@@ -12,6 +17,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'monthly
     if (!$portalStudent || Payment::normalizeBillingMonth($month) === null) {
         http_response_code(400);
         echo json_encode(['error' => 'A valid student and billing month are required.']);
+        exit;
+    }
+    if (!$portalCanBill) {
+        http_response_code(403);
+        echo json_encode(['error' => 'Monthly payments are available after the actual move-in date and rental agreement are confirmed.']);
         exit;
     }
     echo json_encode(Payment::getMonthlySummary($connection, (int) $portalStudent['student_id'], $month), JSON_THROW_ON_ERROR);
@@ -69,12 +79,27 @@ if (!is_string($paymentSubmissionToken) || $paymentSubmissionToken === '') {
     $paymentSubmissionToken = bin2hex(random_bytes(32));
     $_SESSION['student_payment_submission_token'] = $paymentSubmissionToken;
 }
-$summary = $portalStudent ? Payment::getMonthlySummary($connection, (int) $portalStudent['student_id'], $month) : null;
+$summary = $portalStudent && $portalCanBill
+    ? Payment::getMonthlySummary($connection, (int) $portalStudent['student_id'], $month)
+    : null;
 $payments = $portalStudent ? Payment::getStudentPaymentsForUser($connection, $portalUserId) : [];
 $sum = $summary ?? [];
+$billingDueDate = $portalCanBill
+    ? Payment::getBillingDueDate($connection, (int) $portalStudent['student_id'], $month)
+    : null;
+$billingMonthDate = DateTimeImmutable::createFromFormat(
+    '!Y-m-d',
+    Payment::normalizeBillingMonth($month) ?? Payment::normalizeBillingMonth(Payment::currentBillingMonth($connection)),
+    new DateTimeZone('Asia/Manila')
+);
+$billingPeriodLabel = $billingMonthDate ? $billingMonthDate->format('F Y') : $month;
 $assignmentPending = (bool) ($sum['room_assignment_pending'] ?? false);
+$notBilledPeriod = ($sum['payment_status'] ?? null) === 'Not billed';
+$rentDisplay = $notBilledPeriod ? 'Not billed' : $money($sum['monthly_rent'] ?? null);
+$balanceDisplay = $notBilledPeriod ? 'Not billed' : $money($sum['remaining_balance'] ?? null);
 $rentConfirmed = ($sum['monthly_rent'] ?? null) !== null;
-$canSubmitPayment = $rentConfirmed && !$assignmentPending
+$canSubmitPayment = $portalCanBill && $rentConfirmed && !$assignmentPending
+    && $billingDueDate !== null
     && ($sum['available_for_new_payment'] ?? null) !== null
     && (float) $sum['available_for_new_payment'] > 0;
 $paymentStatus = (string) ($sum['payment_status'] ?? 'Rental pending');
@@ -90,10 +115,16 @@ render_student_header('My Payments', 'Review your monthly balance and payment hi
     <?php if (!$portalStudent): ?>
         <section class="panel"><p>Your payment information is unavailable until your student account link is reviewed.</p></section>
     <?php else: ?>
+        <?php if (!$portalCanBill): ?>
+            <section class="panel" role="status">
+                <h2>Monthly balance: Not applicable</h2>
+                <p>Monthly rental payments become available after identity verification, a confirmed room and rental agreement, and an actual move-in date. Your existing payment history remains available below.</p>
+            </section>
+        <?php else: ?>
         <section class="cards student-summary-cards student-payment-stats" aria-label="Payment summary">
-            <article class="card mint"><div class="card-icon"><?= icon('payments') ?></div><div class="card-info"><p>Monthly Rent</p><h2><?= $money($sum['monthly_rent'] ?? null) ?></h2></div></article>
+            <article class="card mint"><div class="card-icon"><?= icon('payments') ?></div><div class="card-info"><p>Your Monthly Rent</p><h2><?= $esc($rentDisplay) ?></h2></div></article>
             <article class="card sky"><div class="card-icon"><?= icon('check') ?></div><div class="card-info"><p>Verified Payments</p><h2><?= $money($sum['total_paid'] ?? '0') ?></h2></div></article>
-            <article class="card lavender"><div class="card-icon"><?= icon('payments') ?></div><div class="card-info"><p>Remaining Balance</p><h2><?= $money($sum['remaining_balance'] ?? null) ?></h2></div></article>
+            <article class="card lavender"><div class="card-icon"><?= icon('payments') ?></div><div class="card-info"><p>Remaining Balance</p><h2><?= $esc($balanceDisplay) ?></h2></div></article>
             <article class="card lime"><div class="card-icon"><?= icon('requests') ?></div><div class="card-info"><p>Pending Payments</p><h2><?= count(array_filter($payments, static fn(array $payment): bool => $payment['payment_status'] === 'Pending')) ?></h2></div></article>
         </section>
 
@@ -103,14 +134,19 @@ render_student_header('My Payments', 'Review your monthly balance and payment hi
                 <form method="get" class="student-month-picker"><label class="room-field"><span>Billing month</span><input type="month" name="billing_month" value="<?= $esc($month) ?>"></label><button class="room-button room-button-secondary" type="submit">View</button></form>
             </div>
             <dl class="room-details-grid">
+                <div><dt>Billing period</dt><dd><?= $esc($billingPeriodLabel) ?></dd></div>
                 <div><dt>Occupancy type</dt><dd><?= $esc($assignmentPending ? 'Pending confirmation' : ($sum['occupancy_type'] ?? 'Pending confirmation')) ?></dd></div>
                 <div><dt>Full room rate</dt><dd><?= $money($sum['room_monthly_rent'] ?? null) ?></dd></div>
-                <div><dt>Agreed monthly rent</dt><dd><?= $money($sum['monthly_rent'] ?? null) ?></dd></div>
-                <div><dt>Verified payments</dt><dd><?= $money($sum['total_paid'] ?? '0') ?></dd></div>
-                <div><dt>Remaining balance</dt><dd><?= $money($sum['remaining_balance'] ?? null) ?></dd></div>
+                <div><dt>Your monthly rental rate</dt><dd><?= $esc($rentDisplay) ?></dd></div>
+                <div><dt>Total amount due</dt><dd><?= $esc($rentDisplay) ?></dd></div>
+                <div><dt>Amount paid</dt><dd><?= $money($sum['total_paid'] ?? '0') ?></dd></div>
+                <div><dt>Remaining balance</dt><dd><?= $esc($balanceDisplay) ?></dd></div>
+                <div><dt>Payment due date</dt><dd><?= $esc($billingDueDate ? $dateLabel($billingDueDate) : 'Not available for this billing period') ?></dd></div>
                 <div><dt>Payment status</dt><dd><span class="payment-status student-dashboard-payment-status <?= $esc($paymentStatusClass) ?>"><?= $esc($paymentStatus) ?></span></dd></div>
             </dl>
-            <?php if (!$rentConfirmed || $assignmentPending): ?>
+            <?php if ($notBilledPeriod): ?>
+                <aside class="student-assignment-note payment-pending-note" role="status"><strong>No rent is billed for this period</strong><p>A billing period before your confirmed move-in date is not charged.</p></aside>
+            <?php elseif (!$rentConfirmed || $assignmentPending): ?>
                 <aside class="student-assignment-note payment-pending-note" role="status"><strong>Rental Agreement Pending</strong><p>Payment submission will be available once your rental agreement is confirmed.</p></aside>
             <?php endif; ?>
             <div class="student-form-actions"><button class="room-button room-button-primary" type="button" data-payment-add-trigger <?= !$canSubmitPayment ? 'disabled' : '' ?>>Submit Payment</button></div>
@@ -130,6 +166,7 @@ render_student_header('My Payments', 'Review your monthly balance and payment hi
             </div>
             <p class="student-payment-instruction-footer">All payments are subject to administrator verification.</p>
         </section>
+        <?php endif; ?>
 
         <section class="panel room-list-panel">
             <div class="panel-head"><div><h2>Payment History</h2><p><?= count($payments) ?> payment record(s)</p></div></div>

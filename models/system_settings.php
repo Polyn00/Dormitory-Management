@@ -102,7 +102,8 @@ class SystemSettings
     public static function getDormitorySettings(PDO $connection): array
     {
         $statement = $connection->query(
-            'SELECT dormitory_name, address, contact_number, email_address,
+            'SELECT dormitory_name, contact_person, address, contact_number, email_address,
+                    facebook_messenger_url, facebook_page_url, messenger_url, visiting_hours,
                     description, confirm_settings_save
              FROM dormitory_settings
              WHERE settings_id = 1'
@@ -112,9 +113,14 @@ class SystemSettings
         return $settings === false
             ? [
                 'dormitory_name' => '',
+                'contact_person' => '',
                 'address' => '',
                 'contact_number' => '',
                 'email_address' => '',
+                'facebook_messenger_url' => '',
+                'facebook_page_url' => '',
+                'messenger_url' => '',
+                'visiting_hours' => '',
                 'description' => '',
                 'confirm_settings_save' => 1,
             ]
@@ -125,20 +131,33 @@ class SystemSettings
     {
         $statement = $connection->prepare(
             'INSERT INTO dormitory_settings (
-                settings_id, dormitory_name, address, contact_number, email_address, description
-             ) VALUES (1, :dormitory_name, :address, :contact_number, :email_address, :description)
+                settings_id, dormitory_name, contact_person, address, contact_number, email_address,
+                facebook_messenger_url, facebook_page_url, messenger_url, visiting_hours, description
+             ) VALUES (
+                1, :dormitory_name, :contact_person, :address, :contact_number, :email_address,
+                NULL, :facebook_page_url, :messenger_url, :visiting_hours, :description
+             )
              ON DUPLICATE KEY UPDATE
                 dormitory_name = VALUES(dormitory_name),
+                contact_person = VALUES(contact_person),
                 address = VALUES(address),
                 contact_number = VALUES(contact_number),
                 email_address = VALUES(email_address),
+                facebook_messenger_url = NULL,
+                facebook_page_url = VALUES(facebook_page_url),
+                messenger_url = VALUES(messenger_url),
+                visiting_hours = VALUES(visiting_hours),
                 description = VALUES(description)'
         );
         $statement->execute([
             'dormitory_name' => $settings['dormitory_name'],
-            'address' => $settings['address'],
+            'contact_person' => trim((string) $settings['contact_person']) === '' ? null : $settings['contact_person'],
+            'address' => trim((string) $settings['address']) === '' ? null : $settings['address'],
             'contact_number' => $settings['contact_number'],
             'email_address' => $settings['email_address'],
+            'facebook_page_url' => trim((string) $settings['facebook_page_url']) === '' ? null : $settings['facebook_page_url'],
+            'messenger_url' => trim((string) $settings['messenger_url']) === '' ? null : $settings['messenger_url'],
+            'visiting_hours' => $settings['visiting_hours'],
             'description' => $settings['description'],
         ]);
     }

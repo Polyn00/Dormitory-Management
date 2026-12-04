@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/database.php';
 require_once __DIR__ . '/student.php';
+require_once __DIR__ . '/admin_notification.php';
 
 class Payment
 {
@@ -55,6 +56,48 @@ class Payment
     public static function currentBillingMonth(PDO $connection): string
     {
         return substr(self::currentDate($connection), 0, 7);
+    }
+
+    private static function dueDateForMonth(DateTimeImmutable $monthStart, int $dueDay): DateTimeImmutable
+    {
+        return $monthStart->setDate(
+            (int) $monthStart->format('Y'),
+            (int) $monthStart->format('n'),
+            min($dueDay, (int) $monthStart->format('t'))
+        );
+    }
+
+    public static function getBillingDueDate(PDO $connection, int $studentId, string $billingMonth): ?string
+    {
+        $monthDate = self::normalizeBillingMonth($billingMonth);
+        if ($monthDate === null) {
+            throw new InvalidArgumentException('A valid billing month is required.');
+        }
+
+        if ($studentId < 1) {
+            return null;
+        }
+
+        $timezone = new DateTimeZone('Asia/Manila');
+        $monthStart = DateTimeImmutable::createFromFormat('!Y-m-d', $monthDate, $timezone);
+        if ($monthStart === false) {
+            throw new LogicException('A normalized billing month could not be parsed.');
+        }
+
+        $moveInQuery = $connection->prepare(
+            'SELECT move_in_date FROM students WHERE student_id = :student_id'
+        );
+        $moveInQuery->execute(['student_id' => $studentId]);
+        $moveInValue = $moveInQuery->fetchColumn();
+        if (!is_string($moveInValue) || $moveInValue === '') {
+            return null;
+        }
+        $moveInDate = DateTimeImmutable::createFromFormat('!Y-m-d', $moveInValue, $timezone);
+        if ($moveInDate === false || $monthStart < $moveInDate->modify('first day of this month')) {
+            return null;
+        }
+
+        return self::dueDateForMonth($monthStart, (int) $moveInDate->format('j'))->format('Y-m-d');
     }
 
     public static function statuses(): array
@@ -163,7 +206,11 @@ class Payment
         $statement = $connection->prepare(
             'SELECT s.student_id, s.student_name, s.contact_number, s.room_number,
                     s.residency_status, s.occupancy_type, s.agreed_room_rent, s.agreed_monthly_rent,
-                    s.move_in_date, s.move_out_date
+                    s.move_in_date, s.move_out_date,
+                    u.is_active AS account_is_active,
+                    u.registration_status AS identity_verification_status,
+                    u.registration_rejection_reason AS identity_rejection_reason,
+                    u.registration_reviewed_at AS identity_reviewed_at
              FROM students AS s
              INNER JOIN users AS u
                ON u.user_id = s.user_id
@@ -218,6 +265,8 @@ class Payment
                 s.student_name,
                 s.room_number,
                 s.occupancy_type,
+                s.move_in_date,
+                s.move_out_date,
                 s.agreed_room_rent,
                 s.agreed_monthly_rent,
                 room.monthly_rent AS room_monthly_rent,
@@ -246,6 +295,8 @@ class Payment
                 s.student_name,
                 s.room_number,
                 s.occupancy_type,
+                s.move_in_date,
+                s.move_out_date,
                 s.agreed_room_rent,
                 s.agreed_monthly_rent,
                 room.monthly_rent,
@@ -265,13 +316,36 @@ class Payment
         return ((int) $matches[1] * 100) + (int) $fraction;
     }
 
-    private static function formatMonthlySummary(array $summary): array
+    private static function formatMonthlySummary(array $summary, string $billingMonth): array
     {
+        $monthStart = DateTimeImmutable::createFromFormat(
+            '!Y-m-d',
+            $billingMonth,
+            new DateTimeZone('Asia/Manila')
+        );
+        $moveInDate = is_string($summary['move_in_date'] ?? null)
+            ? DateTimeImmutable::createFromFormat(
+                '!Y-m-d',
+                $summary['move_in_date'],
+                new DateTimeZone('Asia/Manila')
+            )
+            : false;
+        $moveOutDate = is_string($summary['move_out_date'] ?? null)
+            ? DateTimeImmutable::createFromFormat(
+                '!Y-m-d',
+                $summary['move_out_date'],
+                new DateTimeZone('Asia/Manila')
+            )
+            : false;
+        $notBilledForPeriod = $summary['bill_monthly_rent'] === null
+            && ($monthStart === false
+                || $moveInDate === false
+                || $monthStart < $moveInDate->modify('first day of this month')
+                || ($moveOutDate !== false
+                    && $monthStart > $moveOutDate->modify('first day of this month')));
         $rent = $summary['bill_monthly_rent'] !== null
             ? $summary['bill_monthly_rent']
-            : ($summary['agreed_monthly_rent'] !== null
-                ? $summary['agreed_monthly_rent']
-                : null);
+            : ($notBilledForPeriod ? null : $summary['agreed_monthly_rent']);
         $summary['occupancy_type'] = $summary['bill_occupancy_type'] ?? $summary['occupancy_type'];
         $summary['room_monthly_rent'] = $summary['bill_room_monthly_rent']
             ?? $summary['agreed_room_rent']
@@ -290,7 +364,9 @@ class Payment
             ? null
             : number_format(max(0, $rentCents - $paidCents - $reservedCents) / 100, 2, '.', '');
         $summary['payment_status'] = $rentCents === null
-            ? ($summary['room_number'] === null ? 'Not assigned' : 'Rental pending')
+            ? ($notBilledForPeriod
+                ? 'Not billed'
+                : ($summary['room_number'] === null ? 'Not assigned' : 'Rental pending'))
             : ($paidCents >= $rentCents
                 ? 'Fully Paid'
                 : ($reservedCents > 0
@@ -301,7 +377,9 @@ class Payment
             $summary['bill_monthly_rent'],
             $summary['reserved_amount'],
             $summary['bill_occupancy_type'],
-            $summary['bill_room_monthly_rent']
+            $summary['bill_room_monthly_rent'],
+            $summary['move_in_date'],
+            $summary['move_out_date']
         );
 
         return $summary;
@@ -326,10 +404,142 @@ class Payment
         $summary = $statement->fetch();
 
         if ($summary === false) return null;
-        $formatted = self::formatMonthlySummary($summary);
+        $formatted = self::formatMonthlySummary($summary, $billingMonthDate);
         $assignment = Student::getCurrentRoomAssignmentState($connection, $studentId);
         $formatted['room_assignment_pending'] = $assignment['under_review'];
         return $formatted;
+    }
+
+    public static function generatePortalRentalReminderNotifications(PDO $connection, int $userId): void
+    {
+        $connection->exec("SET time_zone = '+08:00'");
+        if ($userId < 1 || !Student::isActiveResidentForUser($connection, $userId)) {
+            return;
+        }
+
+        $student = self::getStudentForUser($connection, $userId);
+        if ($student === null || !is_string($student['move_in_date'] ?? null)) {
+            return;
+        }
+
+        $timezone = new DateTimeZone('Asia/Manila');
+        $today = new DateTimeImmutable('today', $timezone);
+        $moveInDate = DateTimeImmutable::createFromFormat('!Y-m-d', $student['move_in_date'], $timezone);
+        if ($moveInDate === false || $moveInDate > $today) {
+            return;
+        }
+        $firstBillingMonth = $moveInDate->modify('first day of this month');
+        $monthsByKey = [];
+        foreach ([
+            $today->modify('first day of this month'),
+            $today->modify('first day of last month'),
+            $today->modify('first day of next month'),
+        ] as $monthStart) {
+            if ($monthStart >= $firstBillingMonth) {
+                $monthsByKey[$monthStart->format('Y-m-01')] = $monthStart;
+            }
+        }
+
+        $existingBills = $connection->prepare(
+            'SELECT billing_month
+             FROM student_monthly_bills
+             WHERE student_id = :student_id
+               AND billing_month >= :first_billing_month'
+        );
+        $existingBills->execute([
+            'student_id' => $student['student_id'],
+            'first_billing_month' => $firstBillingMonth->format('Y-m-d'),
+        ]);
+        while ($billingMonth = $existingBills->fetchColumn()) {
+            $monthStart = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $billingMonth, $timezone);
+            if ($monthStart !== false) {
+                $monthsByKey[$monthStart->format('Y-m-01')] = $monthStart;
+            }
+        }
+        $months = array_values($monthsByKey);
+
+        foreach ($months as $monthStart) {
+            $dueDate = self::dueDateForMonth($monthStart, (int) $moveInDate->format('j'));
+            $daysOverdue = (int) $dueDate->diff($today)->format('%r%a');
+            $stage = null;
+            if ($today->format('Y-m-d') === $dueDate->modify('-3 days')->format('Y-m-d')) {
+                $stage = 'before-due';
+            } elseif ($today->format('Y-m-d') === $dueDate->format('Y-m-d')) {
+                $stage = 'due';
+            } elseif ($daysOverdue >= 1 && ($daysOverdue - 1) % 3 === 0) {
+                $stage = 'overdue';
+            }
+            if ($stage === null) {
+                continue;
+            }
+
+            $billingMonth = $monthStart->format('Y-m-01');
+            $connection->beginTransaction();
+            try {
+                if (!Student::isActiveResidentForUser($connection, $userId)) {
+                    $connection->rollBack();
+                    return;
+                }
+
+                $bill = self::lockOrCreateMonthlyBill(
+                    $connection,
+                    (int) $student['student_id'],
+                    $billingMonth,
+                    true
+                );
+                $totals = $connection->prepare(
+                    'SELECT
+                        COALESCE(SUM(CASE WHEN payment_status = \'Paid\' THEN amount ELSE 0 END), 0) AS paid_amount,
+                        COALESCE(SUM(CASE WHEN payment_status = \'Pending\' THEN amount ELSE 0 END), 0) AS pending_amount
+                     FROM payments
+                     WHERE student_id = :student_id AND billing_month = :billing_month'
+                );
+                $totals->execute([
+                    'student_id' => $student['student_id'],
+                    'billing_month' => $billingMonth,
+                ]);
+                $amounts = $totals->fetch();
+                $rentCents = self::moneyToCents((string) $bill['monthly_rent']);
+                $paidCents = self::moneyToCents((string) $amounts['paid_amount']);
+                $pendingCents = self::moneyToCents((string) $amounts['pending_amount']);
+                $outstandingCents = max(0, $rentCents - $paidCents);
+
+                if ($outstandingCents > 0 && $pendingCents === 0 && $paidCents < $rentCents) {
+                    $dueLabel = $dueDate->format('F j, Y');
+                    if ($stage === 'before-due') {
+                        $title = 'Rent Payment Reminder';
+                        $message = 'Your rent balance of ₱' . number_format($outstandingCents / 100, 2)
+                            . ' for ' . $monthStart->format('F Y') . ' is due on ' . $dueLabel . '.';
+                    } elseif ($stage === 'due') {
+                        $title = 'Rent Payment Due Today';
+                        $message = 'Your rent balance of ₱' . number_format($outstandingCents / 100, 2)
+                            . ' for ' . $monthStart->format('F Y') . ' is due today.';
+                    } else {
+                        $title = 'Overdue Rent Balance';
+                        $message = 'Your rent balance of ₱' . number_format($outstandingCents / 100, 2)
+                            . ' for ' . $monthStart->format('F Y') . ' is overdue. Please submit payment or contact dormitory management.';
+                    }
+
+                    Student::recordPortalNotification(
+                        $connection,
+                        $userId,
+                        (int) $student['student_id'],
+                        'Payment reminder',
+                        $message,
+                        null,
+                        $title,
+                        'rent:' . $student['student_id'] . ':' . $billingMonth . ':' . $stage . ':' . $today->format('Y-m-d')
+                    );
+                }
+
+                $connection->commit();
+            } catch (Throwable $exception) {
+                if ($connection->inTransaction()) {
+                    $connection->rollBack();
+                }
+                throw $exception;
+            }
+        }
     }
 
     public static function getMonthlySummaries(PDO $connection, string $billingMonth): array
@@ -347,7 +557,7 @@ class Payment
 
         $summaries = [];
         foreach ($statement->fetchAll() as $summary) {
-            $summaries[] = self::formatMonthlySummary($summary);
+            $summaries[] = self::formatMonthlySummary($summary, $billingMonthDate);
         }
 
         return $summaries;
@@ -487,11 +697,13 @@ class Payment
     private static function lockOrCreateMonthlyBill(
         PDO $connection,
         int $studentId,
-        string $billingMonth
+        string $billingMonth,
+        bool $requireConfirmedMoveIn = false
     ): array {
         $studentQuery = $connection->prepare(
-            'SELECT s.student_id, s.room_number, s.occupancy_type, s.agreed_monthly_rent,
-                    s.agreed_room_rent, room.monthly_rent AS room_monthly_rent
+            'SELECT s.student_id, s.user_id, s.room_number, s.occupancy_type, s.agreed_monthly_rent,
+                    s.agreed_room_rent, s.residency_status, s.move_in_date, s.move_out_date,
+                    room.monthly_rent AS room_monthly_rent
              FROM students AS s
              LEFT JOIN rooms AS room ON room.room_number = s.room_number
              WHERE s.student_id = :student_id
@@ -501,6 +713,30 @@ class Payment
         $student = $studentQuery->fetch();
         if ($student === false) {
             throw new DomainException('The selected student no longer exists.');
+        }
+        if ($requireConfirmedMoveIn) {
+            $timezone = new DateTimeZone('Asia/Manila');
+            $today = new DateTimeImmutable('today', $timezone);
+            $moveInDate = is_string($student['move_in_date'])
+                ? DateTimeImmutable::createFromFormat('!Y-m-d', $student['move_in_date'], $timezone)
+                : false;
+            $billingMonthDate = DateTimeImmutable::createFromFormat('!Y-m-d', $billingMonth, $timezone);
+            if (!in_array($student['residency_status'], ['Active', 'Active Resident'], true)
+                || $student['room_number'] === null
+                || $student['occupancy_type'] === null
+                || $student['agreed_monthly_rent'] === null
+                || $moveInDate === false
+                || $moveInDate > $today
+                || (is_string($student['move_out_date'])
+                    && $student['move_out_date'] <= $today->format('Y-m-d'))
+                || $billingMonthDate === false
+                || $billingMonthDate < $moveInDate->modify('first day of this month')) {
+                throw new DomainException('A confirmed move-in date and active rental agreement are required before creating a monthly bill.');
+            }
+            if ($student['user_id'] !== null
+                && !Student::isActiveResidentForUser($connection, (int) $student['user_id'])) {
+                throw new DomainException('Monthly billing is available only to an active resident with a confirmed room assignment and rental agreement.');
+            }
         }
         if (Student::getCurrentRoomAssignmentState($connection, $studentId)['under_review']) {
             throw new DomainException('Payment submission is unavailable until the room assignment is confirmed by an administrator.');
@@ -539,7 +775,69 @@ class Payment
             'room_monthly_rent' => $fullRoomRent,
         ]);
 
+        if ($student['user_id'] !== null
+            && Student::isActiveResidentForUser($connection, (int) $student['user_id'])) {
+            $month = DateTimeImmutable::createFromFormat('!Y-m-d', $billingMonth);
+            if ($month === false) {
+                throw new UnexpectedValueException('The monthly bill has an invalid billing month.');
+            }
+            Student::recordPortalNotification(
+                $connection,
+                (int) $student['user_id'],
+                $studentId,
+                'Monthly billing',
+                'Your monthly rent bill for ' . $month->format('F Y')
+                    . ' is available: ₱' . number_format((float) $studentRent, 2) . '.',
+                null,
+                'Monthly Rent Bill Available',
+                'rent-bill:' . $studentId . ':' . $billingMonth
+            );
+        }
+
         return ['monthly_rent' => $studentRent, 'occupancy_type' => $student['occupancy_type'], 'room_monthly_rent' => $fullRoomRent];
+    }
+
+    private static function notifyStudentOfPaymentReview(
+        PDO $connection,
+        array $payment,
+        string $status,
+        ?string $rejectionReason = null
+    ): void {
+        $recipient = $connection->prepare(
+            'SELECT s.user_id, s.student_id
+             FROM students AS s
+             INNER JOIN users AS u ON u.user_id = s.user_id AND u.role = \'student\'
+             WHERE s.student_id = :student_id
+               AND (SELECT COUNT(*) FROM students AS linked WHERE linked.user_id = u.user_id) = 1'
+        );
+        $recipient->execute(['student_id' => $payment['student_id']]);
+        $student = $recipient->fetch();
+        if ($student === false || $student['user_id'] === null) {
+            return;
+        }
+        $month = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $payment['billing_month']);
+        $monthLabel = $month === false ? 'the selected month' : $month->format('F Y');
+        $amount = number_format((float) $payment['amount'], 2);
+        if ($status === 'Paid') {
+            $title = 'Payment Approved';
+            $message = 'Your payment of ₱' . $amount . ' for ' . $monthLabel
+                . ' was verified and applied to your monthly rent balance.';
+        } else {
+            $title = 'Payment Rejected';
+            $message = 'Your payment of ₱' . $amount . ' for ' . $monthLabel
+                . ' was rejected. Reason: ' . (string) $rejectionReason
+                . ' Please review the reason and contact dormitory management if you need assistance.';
+        }
+        Student::recordPortalNotification(
+            $connection,
+            (int) $student['user_id'],
+            (int) $student['student_id'],
+            'Payment',
+            $message,
+            (int) $payment['payment_id'],
+            $title,
+            'payment:' . strtolower($status) . ':' . (int) $payment['payment_id']
+        );
     }
 
     private static function validateSubmission(PDO $connection, array $payment): array
@@ -622,10 +920,27 @@ class Payment
         int $studentId,
         array $payment,
         string $source
-    ): void {
+    ): int {
+        $account = $connection->prepare(
+            'SELECT students.user_id AS user_id, users.registration_status
+             FROM students
+             LEFT JOIN users ON users.user_id = students.user_id
+             WHERE students.student_id = :student_id
+             FOR UPDATE'
+        );
+        $account->execute(['student_id' => $studentId]);
+        $accountState = $account->fetch();
+        if ($accountState === false) {
+            throw new DomainException('The student linked to this payment no longer exists.');
+        }
+        if ($accountState['registration_status'] !== null
+            && !Student::isActiveResidentForUser($connection, (int) $accountState['user_id'])) {
+            throw new DomainException('Monthly payments are available only after identity verification, room assignment, and move-in are confirmed.');
+        }
+
         $validated = self::validateSubmission($connection, $payment);
         $billingMonth = $validated['billing_month'];
-        $bill = self::lockOrCreateMonthlyBill($connection, $studentId, $billingMonth);
+        $bill = self::lockOrCreateMonthlyBill($connection, $studentId, $billingMonth, true);
         $rentCents = self::moneyToCents((string) $bill['monthly_rent']);
         $amountCents = $validated['amount_cents'];
 
@@ -669,6 +984,7 @@ class Payment
             'payment_source' => $source,
             'reference_number' => $validated['reference_number'],
         ]);
+        return (int) $connection->lastInsertId();
     }
 
     public static function createStudentSubmission(PDO $connection, int $userId, array $payment): void
@@ -676,7 +992,26 @@ class Payment
         $connection->beginTransaction();
         try {
             $studentId = self::lockStudentForUser($connection, $userId);
-            self::createPendingPayment($connection, $studentId, $payment, 'Student Submission');
+            Student::assertActiveResidentForUser($connection, $userId);
+            $paymentId = self::createPendingPayment($connection, $studentId, $payment, 'Student Submission');
+            Student::recordPortalNotification(
+                $connection,
+                $userId,
+                $studentId,
+                'Payment',
+                'Your payment submission #' . $paymentId . ' is under administrator review. Your balance will update after verification.',
+                $paymentId,
+                'Payment Under Review',
+                'payment-under-review:' . $paymentId
+            );
+            AdminNotification::recordForAdministrators(
+                $connection,
+                'Payment',
+                'Payment Submitted',
+                'A student submitted payment #' . $paymentId . ' for administrator verification.',
+                $paymentId,
+                'payment-submitted:' . $paymentId
+            );
             $connection->commit();
         } catch (Throwable $exception) {
             if ($connection->inTransaction()) {
@@ -814,6 +1149,8 @@ class Payment
             if ($update->rowCount() !== 1) {
                 throw new DomainException('This payment was already reviewed. Refresh the records and try again.');
             }
+            $payment['payment_id'] = $paymentId;
+            self::notifyStudentOfPaymentReview($connection, $payment, 'Paid');
             $connection->commit();
         } catch (Throwable $exception) {
             if ($connection->inTransaction()) {
@@ -875,6 +1212,8 @@ class Payment
             if ($update->rowCount() !== 1) {
                 throw new DomainException('This payment was already reviewed. Refresh the records and try again.');
             }
+            $payment['payment_id'] = $paymentId;
+            self::notifyStudentOfPaymentReview($connection, $payment, 'Rejected', $reason);
             $connection->commit();
         } catch (Throwable $exception) {
             if ($connection->inTransaction()) {

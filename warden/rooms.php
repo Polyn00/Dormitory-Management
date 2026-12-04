@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../partials/session.php';
 require_once __DIR__ . '/../models/database.php';
 require_once __DIR__ . '/../models/room.php';
+require_once __DIR__ . '/../models/room_photo.php';
 require_once __DIR__ . '/../partials/icons.php';
 
 require_login('admin');
@@ -41,6 +42,8 @@ $formRoom = [
     'capacity' => '',
     'monthly_rent' => '',
     'status' => 'Available',
+    'description' => '',
+    'amenities' => '',
 ];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -63,6 +66,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $statusInput = isset($_POST['status']) && is_string($_POST['status'])
             ? $_POST['status']
             : '';
+        $descriptionInput = isset($_POST['description']) && is_string($_POST['description'])
+            ? trim($_POST['description'])
+            : '';
+        $amenitiesInput = isset($_POST['amenities']) && is_string($_POST['amenities'])
+            ? trim($_POST['amenities'])
+            : '';
         $roomId = $parseRoomId($_POST['room_id'] ?? 0);
         if ($panelAction === 'edit' && $roomId > 0) {
             $capacityQuery = $connection->prepare('SELECT capacity FROM rooms WHERE room_id = :room_id');
@@ -79,6 +88,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'capacity' => $capacityInput,
             'monthly_rent' => $rentInput,
             'status' => $statusInput,
+            'description' => $descriptionInput,
+            'amenities' => $amenitiesInput,
         ];
 
         if ($roomNumber === '') {
@@ -103,6 +114,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Select a valid room status.';
         }
 
+        foreach (['description' => 1500, 'amenities' => 2500] as $field => $maxLength) {
+            $length = preg_match_all('/./us', $formRoom[$field]);
+            if ($length === false || $length > $maxLength
+                || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $formRoom[$field]) === 1) {
+                $errors[] = ucfirst($field) . ' must be at most ' . number_format($maxLength)
+                    . ' characters and contain no prohibited control characters.';
+            }
+        }
+
         if ($panelAction === 'edit' && $roomId < 1) {
             $errors[] = 'The room to edit could not be identified.';
         }
@@ -113,8 +133,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'capacity' => (int) $capacityInput,
                 'monthly_rent' => number_format((float) $rentInput, 2, '.', ''),
                 'status' => $statusInput,
+                'description' => $descriptionInput,
+                'amenities' => $amenitiesInput,
             ];
 
+            $roomDetailsSaved = false;
             try {
                 if ($panelAction === 'add') {
                     Room::create($connection, $roomData);
@@ -126,20 +149,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ];
                 } else {
                     Room::update($connection, $roomId, $roomData);
+                    $roomDetailsSaved = true;
+                    $photoUpload = $_FILES['room_photos'] ?? [];
+                    if (!is_array($photoUpload)) {
+                        throw new DomainException('The selected room photo upload could not be verified.');
+                    }
+                    $uploadedPrimary = $_POST['uploaded_primary'] ?? null;
+                    if ($uploadedPrimary !== null && $uploadedPrimary !== '1') {
+                        throw new DomainException('The uploaded cover photo selection is invalid.');
+                    }
+                    RoomPhoto::manage(
+                        $connection,
+                        $roomId,
+                        $photoUpload,
+                        $_POST['remove_photo_ids'] ?? [],
+                        $_POST['cover_photo_id'] ?? null,
+                        $uploadedPrimary === '1'
+                    );
                     $_SESSION['room_flash'] = ['type' => 'success', 'message' => 'Room updated successfully.'];
                 }
 
                 header('Location: rooms.php', true, 303);
                 exit;
             } catch (DomainException $exception) {
-                $errors[] = $exception->getMessage();
+                $errors[] = $roomDetailsSaved
+                    ? 'Room details were saved, but photo management could not be completed: ' . $exception->getMessage()
+                    : $exception->getMessage();
             } catch (PDOException $exception) {
                 if ((int) ($exception->errorInfo[1] ?? 0) === 1062) {
                     $errors[] = 'That room number is already in use.';
                 } else {
                     error_log('Room management database error: ' . $exception->getMessage());
-                    $errors[] = 'The room could not be saved because of a database error.';
+                    $errors[] = $roomDetailsSaved
+                        ? 'Room details were saved, but the photo gallery could not be updated because of a database error.'
+                        : 'The room could not be saved because of a database error.';
                 }
+            } catch (RuntimeException $exception) {
+                error_log('Room photo storage error: ' . $exception->getMessage());
+                $errors[] = 'Room details were saved, but the photo files could not be stored.';
             }
         }
     } elseif ($panelAction === 'delete') {
@@ -190,12 +237,18 @@ if ($panelAction === 'edit' || $panelAction === 'view' || $panelAction === 'dele
             'capacity' => (string) $selectedRoom['capacity'],
             'monthly_rent' => (string) $selectedRoom['monthly_rent'],
             'status' => $selectedRoom['stored_status'] === 'Maintenance' ? 'Maintenance' : 'Available',
+            'description' => (string) ($selectedRoom['description'] ?? ''),
+            'amenities' => (string) ($selectedRoom['amenities'] ?? ''),
         ];
     } elseif ($panelAction === 'view' || $panelAction === 'delete') {
         $occupants = Room::getOccupants($connection, $selectedRoom['room_number']);
         $references = Room::getReferenceCounts($connection, $roomId);
     }
 }
+
+$roomPhotosForForm = $panelAction === 'edit' && $selectedRoom !== null
+    ? RoomPhoto::getForRoom($connection, (int) $selectedRoom['room_id'])
+    : [];
 
 $search = isset($_GET['search']) && is_string($_GET['search'])
     ? trim($_GET['search'])
@@ -267,7 +320,7 @@ include __DIR__ . '/../partials/header.php';
     </section>
 
     <?php if ($panelAction === 'add' || $panelAction === 'edit'): ?>
-        <dialog class="record-dialog" aria-labelledby="room-form-title">
+        <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="room-form-title">
         <section class="panel room-context-panel">
             <div class="panel-head">
                 <div>
@@ -291,7 +344,7 @@ include __DIR__ . '/../partials/header.php';
                 <?php endforeach; ?>
             <?php endif; ?>
 
-            <form method="post" action="rooms.php" class="room-form">
+            <form method="post" action="rooms.php" class="room-form"<?= $panelAction === 'edit' ? ' enctype="multipart/form-data"' : '' ?>>
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                 <input type="hidden" name="action" value="<?= htmlspecialchars($panelAction, ENT_QUOTES, 'UTF-8') ?>">
                 <?php if ($panelAction === 'edit'): ?>
@@ -348,7 +401,58 @@ include __DIR__ . '/../partials/header.php';
                             <?php endforeach; ?>
                         </select>
                     </div>
+                    <label class="room-field room-public-text-field" for="room-description">
+                        <span>Public Room Description</span>
+                        <textarea id="room-description" name="description" rows="3" maxlength="1500" placeholder="Describe this room using confirmed details"><?= htmlspecialchars((string) $formRoom['description'], ENT_QUOTES, 'UTF-8') ?></textarea>
+                    </label>
+                    <label class="room-field room-public-text-field" for="room-amenities">
+                        <span>Facilities &amp; Amenities</span>
+                        <textarea id="room-amenities" name="amenities" rows="3" maxlength="2500" placeholder="Enter one configured facility or amenity per line"><?= htmlspecialchars((string) $formRoom['amenities'], ENT_QUOTES, 'UTF-8') ?></textarea>
+                    </label>
                 </div>
+
+                <?php if ($panelAction === 'edit'): ?>
+                    <section class="room-photo-management" aria-labelledby="room-photos-title">
+                        <div>
+                            <h3 id="room-photos-title">Room Photos</h3>
+                            <p>Upload up to <?= RoomPhoto::MAX_PHOTOS_PER_ROOM ?> JPG, PNG, or WebP photos (maximum 2 MB each). The chosen cover appears on the public room listing.</p>
+                        </div>
+                        <?php if ($roomPhotosForForm): ?>
+                            <div class="room-admin-photo-grid">
+                                <?php foreach ($roomPhotosForForm as $index => $photo): ?>
+                                    <div class="room-admin-photo-card">
+                                        <img src="../public/room_photo.php?photo_id=<?= (int) $photo['photo_id'] ?>" alt="Room photo <?= $index + 1 ?>">
+                                        <label>
+                                            <input type="radio" name="cover_photo_id" value="<?= (int) $photo['photo_id'] ?>" <?= (int) $photo['is_primary'] === 1 ? 'checked' : '' ?>>
+                                            <span><?= (int) $photo['is_primary'] === 1 ? 'Current cover' : 'Set as cover' ?></span>
+                                        </label>
+                                        <label class="room-photo-remove">
+                                            <input type="checkbox" name="remove_photo_ids[]" value="<?= (int) $photo['photo_id'] ?>">
+                                            <span>Remove photo</span>
+                                        </label>
+                                    </div>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php else: ?>
+                            <p class="room-muted">No room-specific photographs have been uploaded.</p>
+                        <?php endif; ?>
+                        <label class="settings-checkbox-field room-upload-cover-option">
+                            <input type="radio" name="cover_photo_id" value="">
+                            <span><strong>Clear the cover when removing all photos</strong></span>
+                        </label>
+                        <label class="room-field room-photo-upload-field">
+                            <span>Add photographs</span>
+                            <input type="file" name="room_photos[]" accept="image/jpeg,image/png,image/webp" multiple data-room-photo-upload data-remaining="<?= max(0, RoomPhoto::MAX_PHOTOS_PER_ROOM - count($roomPhotosForForm)) ?>">
+                        </label>
+                        <div class="room-admin-photo-grid room-photo-upload-preview" data-room-photo-preview role="group" aria-label="Selected photo previews" aria-live="polite" hidden></div>
+                        <p class="room-photo-upload-status" data-room-photo-status role="status" aria-live="polite"></p>
+                        <label class="settings-checkbox-field room-upload-cover-option">
+                            <input type="checkbox" name="uploaded_primary" value="1">
+                            <span><strong>Use the first uploaded photo as the cover</strong></span>
+                        </label>
+                        <p class="room-muted">Select photos to remove and upload replacements in the same save. Images are stored outside the public web directory and served as validated images.</p>
+                    </section>
+                <?php endif; ?>
 
                 <div class="room-form-actions room-modal-actions">
                     <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button>
@@ -361,7 +465,7 @@ include __DIR__ . '/../partials/header.php';
         </section>
         </dialog>
     <?php elseif ($panelAction === 'view' && $selectedRoom !== null): ?>
-        <dialog class="record-dialog" aria-labelledby="room-view-title">
+        <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="room-view-title">
         <section class="panel room-context-panel">
             <div class="panel-head">
                 <div>
@@ -384,6 +488,12 @@ include __DIR__ . '/../partials/header.php';
                 <div><dt>Available Beds</dt><dd><?= number_format((int) $selectedRoom['available_beds']) ?></dd></div>
                 <div><dt>Monthly Room Rent</dt><dd>₱<?= number_format((float) $selectedRoom['monthly_rent'], 2) ?></dd></div>
                 <div><dt>Room Status</dt><dd><?= htmlspecialchars($selectedRoom['effective_status'], ENT_QUOTES, 'UTF-8') ?></dd></div>
+                <?php if (trim((string) ($selectedRoom['description'] ?? '')) !== ''): ?>
+                    <div class="room-detail-wide"><dt>Public Description</dt><dd><?= nl2br(htmlspecialchars($selectedRoom['description'], ENT_QUOTES, 'UTF-8')) ?></dd></div>
+                <?php endif; ?>
+                <?php if (trim((string) ($selectedRoom['amenities'] ?? '')) !== ''): ?>
+                    <div class="room-detail-wide"><dt>Facilities &amp; Amenities</dt><dd><?= nl2br(htmlspecialchars($selectedRoom['amenities'], ENT_QUOTES, 'UTF-8')) ?></dd></div>
+                <?php endif; ?>
                 <div><dt>Booking Records</dt><dd><?= number_format($references['bookings']) ?></dd></div>
                 <div><dt>Maintenance Records</dt><dd><?= number_format($references['maintenance']) ?></dd></div>
             </dl>
@@ -412,7 +522,7 @@ include __DIR__ . '/../partials/header.php';
         </dialog>
     <?php elseif ($panelAction === 'delete' && $selectedRoom !== null): ?>
         <?php $canDelete = $occupants === [] && $references['bookings'] === 0 && $references['maintenance'] === 0; ?>
-        <dialog class="record-dialog" aria-labelledby="room-delete-title">
+        <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="room-delete-title">
         <section class="panel room-context-panel room-delete-panel">
             <div class="panel-head">
                 <div>
@@ -451,7 +561,6 @@ include __DIR__ . '/../partials/header.php';
                 <h2>Room Records</h2>
                 <p><?= number_format(count($rooms)) ?> room(s) shown</p>
             </div>
-            <a class="room-button room-button-primary" href="rooms.php?action=add">+ Add Room</a>
         </div>
 
         <form method="get" action="rooms.php" class="room-filter-form">
@@ -552,7 +661,7 @@ include __DIR__ . '/../partials/header.php';
                 <?= icon('view', 16) ?><span>View Details</span>
             </a>
             <a href="#" role="menuitem" data-record-action="edit">
-                <?= icon('edit', 16) ?><span>Edit Room</span>
+                <?= icon('edit', 16) ?><span>Edit Room &amp; Photos</span>
             </a>
             <a class="danger" href="#" role="menuitem" data-record-action="delete">
                 <?= icon('delete', 16) ?><span>Delete Room</span>
@@ -561,16 +670,88 @@ include __DIR__ . '/../partials/header.php';
     </section>
 
     <?php $occupancyIssues = Room::getOccupancyIssues($connection); ?>
-    <section class="panel room-list-panel occupancy-review-panel" aria-labelledby="occupancy-review-title">
-        <div class="panel-head"><div><h2 id="occupancy-review-title">Legacy Occupancy &amp; Conflict Review</h2><p><?= number_format(count($occupancyIssues)) ?> assignment or reservation issue(s) require administrator review. Records remain in place.</p></div></div>
+    <details class="panel room-list-panel admin-review-accordion occupancy-review-panel" data-review-table>
+        <summary class="admin-review-summary">
+            <span><strong id="occupancy-review-title">Legacy Occupancy &amp; Conflict Review</strong><small>Conflicts are preserved and remain excluded from safe room availability.</small></span>
+            <span class="admin-review-count"><?= number_format(count($occupancyIssues)) ?> unresolved</span>
+        </summary>
+        <div class="admin-review-content">
         <?php if ($occupancyIssues === []): ?>
             <p class="room-muted">No room assignment conflicts were detected.</p>
         <?php else: ?>
-            <div class="table-container"><table class="room-table"><thead><tr><th>Issue</th><th>Room</th><th>Details</th></tr></thead><tbody>
-                <?php foreach ($occupancyIssues as $issue): ?><tr><td><span class="room-review-badge"><?= htmlspecialchars($issue['type'], ENT_QUOTES, 'UTF-8') ?></span></td><td><?= htmlspecialchars((string) ($issue['room_number'] ?? '—'), ENT_QUOTES, 'UTF-8') ?></td><td><?= htmlspecialchars($issue['details'], ENT_QUOTES, 'UTF-8') ?></td></tr><?php endforeach; ?>
+            <div class="admin-review-controls">
+                <label class="room-field"><span>Search room or issue</span><input type="search" data-review-search placeholder="Room number or issue"></label>
+                <label class="room-field"><span>Issue type</span><select data-review-filter><option value="">All issue types</option><?php foreach (array_unique(array_column($occupancyIssues, 'type')) as $issueType): ?><option value="<?= htmlspecialchars((string) $issueType, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars((string) $issueType, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label>
+                <div class="admin-review-pagination"><button type="button" class="room-button room-button-secondary" data-review-prev>Previous</button><span data-review-page></span><button type="button" class="room-button room-button-secondary" data-review-next>Next</button></div>
+            </div>
+            <div class="table-container"><table class="room-table admin-compact-table"><thead><tr><th>Issue type</th><th>Room</th><th>Summary</th><th>Review</th></tr></thead><tbody>
+                <?php foreach ($occupancyIssues as $issue): ?>
+                    <?php $issueDetails = (string) $issue['details']; ?>
+                    <tr data-issue-type="<?= htmlspecialchars((string) $issue['type'], ENT_QUOTES, 'UTF-8') ?>">
+                        <td><span class="room-review-badge"><?= htmlspecialchars($issue['type'], ENT_QUOTES, 'UTF-8') ?></span></td>
+                        <td><?= htmlspecialchars((string) ($issue['room_number'] ?? '—'), ENT_QUOTES, 'UTF-8') ?></td>
+                        <td><?= htmlspecialchars(mb_strlen($issueDetails) > 90 ? mb_substr($issueDetails, 0, 90) . '…' : $issueDetails, ENT_QUOTES, 'UTF-8') ?></td>
+                        <td><button type="button" class="admin-review-detail-button" data-review-details="<?= htmlspecialchars($issueDetails, ENT_QUOTES, 'UTF-8') ?>" data-review-title="Occupancy conflict details">View Details</button></td>
+                    </tr>
+                <?php endforeach; ?>
             </tbody></table></div>
         <?php endif; ?>
-    </section>
+        </div>
+    </details>
+    <dialog class="record-dialog admin-review-details-dialog" id="admin-review-details-dialog" aria-labelledby="admin-review-details-title">
+        <section class="panel room-context-panel">
+            <div class="panel-head"><h2 id="admin-review-details-title" data-review-detail-title>Record details</h2><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button></div>
+            <p class="admin-review-detail-copy" data-review-detail-copy></p>
+        </section>
+    </dialog>
 </div>
+
+<script>
+const roomPhotoInput = document.querySelector('[data-room-photo-upload]');
+const roomPhotoPreview = document.querySelector('[data-room-photo-preview]');
+const roomPhotoStatus = document.querySelector('[data-room-photo-status]');
+if (roomPhotoInput && roomPhotoPreview && roomPhotoStatus) {
+    let previewUrls = [];
+    roomPhotoInput.addEventListener('change', () => {
+        previewUrls.forEach((url) => URL.revokeObjectURL(url));
+        previewUrls = [];
+        roomPhotoPreview.replaceChildren();
+        const files = Array.from(roomPhotoInput.files || []);
+        roomPhotoPreview.hidden = files.length === 0;
+        files.forEach((file, index) => {
+            const card = document.createElement('div');
+            card.className = 'room-admin-photo-card room-upload-preview-card';
+            const image = document.createElement('img');
+            image.alt = `Preview of selected room photo ${index + 1}`;
+            if (['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+                const url = URL.createObjectURL(file);
+                previewUrls.push(url);
+                image.src = url;
+                card.append(image);
+            } else {
+                const unsupported = document.createElement('span');
+                unsupported.className = 'room-photo-preview-unavailable';
+                unsupported.textContent = 'Preview unavailable: unsupported file type';
+                card.append(unsupported);
+            }
+            const name = document.createElement('span');
+            name.className = 'room-photo-preview-name';
+            name.textContent = file.name;
+            card.append(name);
+            roomPhotoPreview.append(card);
+        });
+        if (files.length > Number(roomPhotoInput.dataset.remaining)) {
+            roomPhotoStatus.textContent = `Only ${roomPhotoInput.dataset.remaining} additional photo${roomPhotoInput.dataset.remaining === '1' ? '' : 's'} can be added to this room.`;
+        } else if (files.some((file) => file.size > 2097152)) {
+            roomPhotoStatus.textContent = 'Each photo must be 2 MB or smaller.';
+        } else if (files.some((file) => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type))) {
+            roomPhotoStatus.textContent = 'Use JPG, PNG, or WebP photographs.';
+        } else {
+            roomPhotoStatus.textContent = `${files.length} photo${files.length === 1 ? '' : 's'} ready to save.`;
+        }
+    });
+    window.addEventListener('pagehide', () => previewUrls.forEach((url) => URL.revokeObjectURL(url)));
+}
+</script>
 
 <?php include __DIR__ . '/../partials/footer.php'; ?>

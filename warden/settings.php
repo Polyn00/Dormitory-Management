@@ -23,6 +23,16 @@ $fieldLength = static function (string $value): int|false {
 $hasControlCharacters = static function (string $value): bool {
     return preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $value) === 1;
 };
+$isOfficialSocialUrl = static function (string $url, array $allowedHosts): bool {
+    $parts = parse_url($url);
+    return filter_var($url, FILTER_VALIDATE_URL) !== false
+        && is_array($parts)
+        && strtolower((string) ($parts['scheme'] ?? '')) === 'https'
+        && in_array(strtolower((string) ($parts['host'] ?? '')), $allowedHosts, true)
+        && !isset($parts['user'])
+        && !isset($parts['pass'])
+        && !isset($parts['port']);
+};
 
 $errors = [];
 $submittedAction = $_SERVER['REQUEST_METHOD'] === 'POST'
@@ -32,6 +42,10 @@ $administratorId = filter_var($_SESSION['user_id'] ?? null, FILTER_VALIDATE_INT)
 $administratorId = $administratorId === false ? 0 : (int) $administratorId;
 $administrator = SystemSettings::getAdministrator($connection, $administratorId);
 $dormitorySettings = SystemSettings::getDormitorySettings($connection);
+$legacySocialUrl = trim((string) ($dormitorySettings['facebook_messenger_url'] ?? ''));
+$legacySocialHost = strtolower((string) (parse_url($legacySocialUrl, PHP_URL_HOST) ?: ''));
+$facebookHosts = ['facebook.com', 'www.facebook.com'];
+$messengerHosts = ['m.me', 'messenger.com', 'www.messenger.com', 'facebook.com', 'www.facebook.com'];
 $administratorForm = [
     'full_name' => $administrator['full_name'] ?? '',
     'username' => $administrator['username'] ?? '',
@@ -39,12 +53,28 @@ $administratorForm = [
 ];
 $dormitoryForm = [
     'dormitory_name' => $dormitorySettings['dormitory_name'],
-    'address' => $dormitorySettings['address'],
+    'contact_person' => $dormitorySettings['contact_person'] ?? '',
+    'address' => (string) ($dormitorySettings['address'] ?? ''),
     'contact_number' => $dormitorySettings['contact_number'] ?? '',
     'email_address' => $dormitorySettings['email_address'] ?? '',
+    'facebook_page_url' => trim((string) ($dormitorySettings['facebook_page_url'] ?? '')) !== ''
+        ? $dormitorySettings['facebook_page_url']
+        : (in_array($legacySocialHost, $facebookHosts, true) ? $legacySocialUrl : ''),
+    'messenger_url' => trim((string) ($dormitorySettings['messenger_url'] ?? '')) !== ''
+        ? $dormitorySettings['messenger_url']
+        : (in_array($legacySocialHost, $messengerHosts, true)
+            && !in_array($legacySocialHost, $facebookHosts, true) ? $legacySocialUrl : ''),
+    'visiting_hours' => $dormitorySettings['visiting_hours'] ?? '',
     'description' => $dormitorySettings['description'] ?? '',
 ];
+$dormitoryView = $dormitoryForm;
+$administratorView = $administratorForm;
 $confirmSettingsSave = (bool) $dormitorySettings['confirm_settings_save'];
+$dormitoryEditMode = $readString($_GET, 'edit') === 'dormitory'
+    || $submittedAction === 'save-dormitory';
+$administratorEditMode = $readString($_GET, 'edit') === 'administrator'
+    || $submittedAction === 'save-administrator';
+$passwordDialogOpen = $submittedAction === 'change-password';
 
 if ($administrator === null) {
     http_response_code(403);
@@ -69,11 +99,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Dormitory name cannot contain control characters.';
         }
 
+        $contactPersonLength = $fieldLength($dormitoryForm['contact_person']);
+        if ($contactPersonLength === false || $contactPersonLength > 150
+            || $hasControlCharacters($dormitoryForm['contact_person'])) {
+            $errors[] = 'Owner or contact person must be at most 150 characters and contain no control characters.';
+        }
+
         $addressLength = $fieldLength($dormitoryForm['address']);
-        if ($dormitoryForm['address'] === '') {
-            $errors[] = 'Address is required.';
-        } elseif ($addressLength === false || $addressLength > 255) {
-            $errors[] = 'Address must be 255 characters or fewer.';
+        if ($addressLength === false || $addressLength > 500) {
+            $errors[] = 'Address must be 500 characters or fewer.';
         } elseif ($hasControlCharacters($dormitoryForm['address'])) {
             $errors[] = 'Address cannot contain control characters.';
         }
@@ -84,9 +118,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $errors[] = ucfirst(str_replace('_', ' ', $field)) . ' is invalid or too long.';
             }
         }
+        if ($dormitoryForm['contact_number'] !== ''
+            && (preg_match('/\A\+?[0-9().\-\s]+\z/uD', $dormitoryForm['contact_number']) !== 1
+                || preg_match('/[0-9]/', $dormitoryForm['contact_number']) !== 1)) {
+            $errors[] = 'Enter a valid contact number.';
+        }
         if ($dormitoryForm['email_address'] !== ''
             && filter_var($dormitoryForm['email_address'], FILTER_VALIDATE_EMAIL) === false) {
             $errors[] = 'Enter a valid dormitory email address.';
+        }
+
+        foreach ([
+            'facebook_page_url' => [$facebookHosts, 'Use a valid HTTPS Facebook page URL.'],
+            'messenger_url' => [$messengerHosts, 'Use a valid HTTPS Facebook or Messenger URL.'],
+        ] as $field => [$allowedHosts, $errorMessage]) {
+            $url = $dormitoryForm[$field];
+            $length = $fieldLength($url);
+            if ($length === false || $length > 500 || $hasControlCharacters($url)) {
+                $errors[] = ucfirst(str_replace('_', ' ', $field)) . ' is invalid or too long.';
+            } elseif ($url !== '' && !$isOfficialSocialUrl($url, $allowedHosts)) {
+                $errors[] = $errorMessage;
+            }
+        }
+
+        $visitingHoursLength = $fieldLength($dormitoryForm['visiting_hours']);
+        if ($visitingHoursLength === false || $visitingHoursLength > 255
+            || $hasControlCharacters($dormitoryForm['visiting_hours'])) {
+            $errors[] = 'Visiting hours must be 255 characters or fewer and contain no prohibited control characters.';
         }
 
         $descriptionLength = $fieldLength($dormitoryForm['description']);
@@ -266,15 +324,52 @@ include __DIR__ . '/../partials/header.php';
     <section class="panel room-context-panel settings-section" id="dormitory-information">
         <div class="settings-section-heading">
             <div class="settings-section-icon"><?= icon('rooms') ?></div>
-            <div>
+            <div class="settings-section-copy">
                 <h2>Dormitory Information</h2>
-                <p>Manage the dormitory contact and identifying information shown in DormEase.</p>
+                <p>Public contact details shown to DormEase visitors.</p>
+            </div>
+            <div class="settings-section-actions">
+                <?php if (!$dormitoryEditMode): ?>
+                    <a class="room-button room-button-secondary" href="settings.php?edit=dormitory#dormitory-information">Edit Information</a>
+                <?php endif; ?>
             </div>
         </div>
-        <?php if ($dormitoryForm['dormitory_name'] === ''): ?>
-            <p class="room-muted">No dormitory details have been saved yet. Enter the actual dormitory information to configure this section.</p>
+        <?php if ($dormitoryView['contact_number'] === ''
+            && $dormitoryView['email_address'] === ''
+            && $dormitoryView['facebook_page_url'] === ''
+            && $dormitoryView['messenger_url'] === ''): ?>
+            <p class="room-muted">No public contact method is configured yet. Add verified details to help visitors reach the dormitory.</p>
         <?php endif; ?>
-        <form method="post" action="settings.php#dormitory-information" class="room-form settings-form" data-settings-form>
+        <dl class="settings-information-grid settings-readonly" <?= $dormitoryEditMode ? 'hidden' : '' ?>>
+            <?php foreach ([
+                'Dormitory Name' => 'dormitory_name',
+                'Owner or Contact Person' => 'contact_person',
+                'Complete Dormitory Address' => 'address',
+                'Contact Number' => 'contact_number',
+                'Email Address' => 'email_address',
+                'Facebook Page' => 'facebook_page_url',
+                'Messenger' => 'messenger_url',
+                'Visiting Hours' => 'visiting_hours',
+                'Description' => 'description',
+            ] as $label => $field): ?>
+                <div>
+                    <dt><?= htmlspecialchars($label, ENT_QUOTES, 'UTF-8') ?></dt>
+                    <dd>
+                        <?php if (in_array($field, ['facebook_page_url', 'messenger_url'], true)
+                            && trim((string) $dormitoryView[$field]) !== ''
+                            && $isOfficialSocialUrl(
+                                (string) $dormitoryView[$field],
+                                $field === 'facebook_page_url' ? $facebookHosts : $messengerHosts
+                            )): ?>
+                            <a href="<?= htmlspecialchars($dormitoryView[$field], ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener noreferrer"><?= htmlspecialchars($dormitoryView[$field], ENT_QUOTES, 'UTF-8') ?></a>
+                        <?php else: ?>
+                            <?= htmlspecialchars(trim((string) $dormitoryView[$field]) !== '' ? $dormitoryView[$field] : 'Not provided', ENT_QUOTES, 'UTF-8') ?>
+                        <?php endif; ?>
+                    </dd>
+                </div>
+            <?php endforeach; ?>
+        </dl>
+        <form method="post" action="settings.php#dormitory-information" class="room-form settings-form settings-edit-form" data-settings-form <?= $dormitoryEditMode ? '' : 'hidden' ?>>
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
             <input type="hidden" name="action" value="save-dormitory">
             <div class="room-form-grid settings-form-grid">
@@ -282,9 +377,17 @@ include __DIR__ . '/../partials/header.php';
                     <span>Dormitory Name</span>
                     <input id="dormitory-name" name="dormitory_name" type="text" maxlength="150" required value="<?= htmlspecialchars($dormitoryForm['dormitory_name'], ENT_QUOTES, 'UTF-8') ?>">
                 </label>
+                <div class="settings-full-width settings-public-contact-heading">
+                    <h3>Public Contact Information</h3>
+                    <p>Enter verified owner/contact and visiting details. Visitors can use the configured phone, email, Facebook, or Messenger links.</p>
+                </div>
+                <label class="room-field" for="dormitory-contact-person">
+                    <span>Owner or Contact Person</span>
+                    <input id="dormitory-contact-person" name="contact_person" type="text" maxlength="150" value="<?= htmlspecialchars($dormitoryForm['contact_person'], ENT_QUOTES, 'UTF-8') ?>">
+                </label>
                 <label class="room-field" for="dormitory-address">
-                    <span>Address</span>
-                    <input id="dormitory-address" name="address" type="text" maxlength="255" required value="<?= htmlspecialchars($dormitoryForm['address'], ENT_QUOTES, 'UTF-8') ?>">
+                    <span>Complete Dormitory Address</span>
+                    <input id="dormitory-address" name="address" type="text" maxlength="500" value="<?= htmlspecialchars($dormitoryForm['address'], ENT_QUOTES, 'UTF-8') ?>">
                 </label>
                 <label class="room-field" for="dormitory-contact">
                     <span>Contact Number</span>
@@ -293,6 +396,18 @@ include __DIR__ . '/../partials/header.php';
                 <label class="room-field" for="dormitory-email">
                     <span>Email Address</span>
                     <input id="dormitory-email" name="email_address" type="email" maxlength="254" value="<?= htmlspecialchars($dormitoryForm['email_address'], ENT_QUOTES, 'UTF-8') ?>">
+                </label>
+                <label class="room-field" for="dormitory-facebook-page">
+                    <span>Facebook Page URL</span>
+                    <input id="dormitory-facebook-page" name="facebook_page_url" type="url" maxlength="500" placeholder="https://facebook.com/your-page" value="<?= htmlspecialchars($dormitoryForm['facebook_page_url'], ENT_QUOTES, 'UTF-8') ?>">
+                </label>
+                <label class="room-field" for="dormitory-messenger">
+                    <span>Messenger URL</span>
+                    <input id="dormitory-messenger" name="messenger_url" type="url" maxlength="500" placeholder="https://m.me/your-page" value="<?= htmlspecialchars($dormitoryForm['messenger_url'], ENT_QUOTES, 'UTF-8') ?>">
+                </label>
+                <label class="room-field" for="dormitory-visiting-hours">
+                    <span>Visiting Hours</span>
+                    <input id="dormitory-visiting-hours" name="visiting_hours" type="text" maxlength="255" placeholder="Enter confirmed days and hours" value="<?= htmlspecialchars($dormitoryForm['visiting_hours'], ENT_QUOTES, 'UTF-8') ?>">
                 </label>
                 <label class="room-field settings-full-width" for="dormitory-description">
                     <span>Description</span>
@@ -309,15 +424,22 @@ include __DIR__ . '/../partials/header.php';
     <section class="panel room-context-panel settings-section" id="administrator-account">
         <div class="settings-section-heading">
             <div class="settings-section-icon"><?= icon('accounts') ?></div>
-            <div>
+            <div class="settings-section-copy">
                 <h2>Administrator Account</h2>
-                <p>Update your administrator profile. Passwords are never displayed.</p>
+                <p>Profile details are read-only until you choose to edit them.</p>
+            </div>
+            <div class="settings-section-actions">
+                <?php if (!$administratorEditMode): ?>
+                    <a class="room-button room-button-secondary" href="settings.php?edit=administrator#administrator-account">Edit Profile</a>
+                <?php endif; ?>
             </div>
         </div>
-        <?php if (($administratorForm['full_name'] ?? '') === '' || ($administratorForm['email_address'] ?? '') === ''): ?>
-            <p class="room-muted">Complete the missing name or email information for this administrator account.</p>
-        <?php endif; ?>
-        <form method="post" action="settings.php#administrator-account" class="room-form settings-form" data-settings-form>
+        <dl class="settings-information-grid settings-readonly" <?= $administratorEditMode ? 'hidden' : '' ?>>
+            <div><dt>Administrator Name</dt><dd><?= htmlspecialchars($administratorView['full_name'] !== '' ? $administratorView['full_name'] : 'Not provided', ENT_QUOTES, 'UTF-8') ?></dd></div>
+            <div><dt>Username</dt><dd><?= htmlspecialchars($administratorView['username'], ENT_QUOTES, 'UTF-8') ?></dd></div>
+            <div><dt>Email Address</dt><dd><?= htmlspecialchars($administratorView['email_address'] !== '' ? $administratorView['email_address'] : 'Not provided', ENT_QUOTES, 'UTF-8') ?></dd></div>
+        </dl>
+        <form method="post" action="settings.php#administrator-account" class="room-form settings-form settings-edit-form" data-settings-form <?= $administratorEditMode ? '' : 'hidden' ?>>
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
             <input type="hidden" name="action" value="save-administrator">
             <div class="room-form-grid settings-form-grid">
@@ -343,31 +465,48 @@ include __DIR__ . '/../partials/header.php';
         <div class="settings-subsection" id="administrator-password">
             <div>
                 <h3>Change Password</h3>
-                <p>Enter your current password and confirm a new password of at least 12 characters.</p>
+                <p>Password fields remain hidden until you choose to change your password.</p>
             </div>
+            <button class="room-button room-button-secondary" type="button" data-dialog-trigger="admin-password-dialog">Change Password</button>
+        </div>
+        <dialog class="record-dialog settings-password-dialog" id="admin-password-dialog" data-open-on-load="<?= $passwordDialogOpen && $errors !== [] ? 'true' : 'false' ?>" aria-labelledby="admin-password-dialog-title">
+            <section class="panel room-context-panel">
+                <div class="settings-section-heading">
+                    <div class="settings-section-icon"><?= icon('accounts') ?></div>
+                    <div class="settings-section-copy">
+                        <h2 id="admin-password-dialog-title">Change Administrator Password</h2>
+                        <p>Confirm your current password and choose a new password of at least 12 characters.</p>
+                    </div>
+                </div>
+                <?php if ($passwordDialogOpen && $errors !== []): ?>
+                    <?php foreach ($errors as $error): ?>
+                        <div class="room-notice error" role="alert"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
+                    <?php endforeach; ?>
+                <?php endif; ?>
             <form method="post" action="settings.php#administrator-password" class="room-form settings-form" data-settings-form autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                 <input type="hidden" name="action" value="change-password">
                 <div class="room-form-grid settings-form-grid">
                     <label class="room-field" for="current-password">
                         <span>Current Password</span>
-                        <input id="current-password" name="current_password" type="password" autocomplete="current-password" required>
+                        <div class="settings-password-input"><input id="current-password" name="current_password" type="password" autocomplete="current-password" required><button type="button" data-password-toggle="current-password" aria-pressed="false">Show</button></div>
                     </label>
                     <label class="room-field" for="new-password">
                         <span>New Password</span>
-                        <input id="new-password" name="new_password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required>
+                        <div class="settings-password-input"><input id="new-password" name="new_password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><button type="button" data-password-toggle="new-password" aria-pressed="false">Show</button></div>
                     </label>
                     <label class="room-field" for="confirm-password">
                         <span>Confirm New Password</span>
-                        <input id="confirm-password" name="confirm_password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required>
+                        <div class="settings-password-input"><input id="confirm-password" name="confirm_password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><button type="button" data-password-toggle="confirm-password" aria-pressed="false">Show</button></div>
                     </label>
                 </div>
-                <div class="room-form-actions settings-form-actions">
+                <div class="room-form-actions settings-form-actions settings-password-actions">
+                    <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button>
                     <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Change Password</span></button>
-                    <a class="room-button room-button-secondary" href="settings.php#administrator-password">Cancel</a>
                 </div>
             </form>
-        </div>
+            </section>
+        </dialog>
     </section>
 
     <section class="panel room-context-panel settings-section" id="room-settings">

@@ -1,6 +1,8 @@
 <?php
 require_once __DIR__ . '/database.php';
 require_once __DIR__ . '/room.php';
+require_once __DIR__ . '/student.php';
+require_once __DIR__ . '/admin_notification.php';
 
 class Booking
 {
@@ -45,6 +47,140 @@ class Booking
     public static function currentDate(PDO $connection): string
     {
         return (string) $connection->query('SELECT CURDATE()')->fetchColumn();
+    }
+
+    public static function createForStudent(PDO $connection, int $userId, array $bookingData): void
+    {
+        $roomId = filter_var($bookingData['room_id'] ?? null, FILTER_VALIDATE_INT);
+        $occupancyType = $bookingData['occupancy_type'] ?? null;
+        $checkInDate = $bookingData['check_in_date'] ?? null;
+        $checkOutDate = $bookingData['check_out_date'] ?? null;
+
+        if ($roomId === false || $roomId < 1
+            || !is_string($occupancyType)
+            || !in_array($occupancyType, Room::occupancyTypes(), true)) {
+            throw new DomainException('Select a valid room and occupancy type.');
+        }
+
+        $parseDate = static function ($value): ?string {
+            if (!is_string($value)) {
+                return null;
+            }
+
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+            $dateErrors = DateTimeImmutable::getLastErrors();
+            if ($date === false
+                || ($dateErrors !== false
+                    && ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0))
+                || $date->format('Y-m-d') !== $value) {
+                return null;
+            }
+
+            return $value;
+        };
+        $checkInDate = $parseDate($checkInDate);
+        $checkOutDate = $checkOutDate === null ? null : $parseDate($checkOutDate);
+        $currentDate = self::currentDate($connection);
+
+        if ($checkInDate === null || $checkInDate < $currentDate
+            || ($bookingData['check_out_date'] ?? null) !== null && $checkOutDate === null
+            || ($checkOutDate !== null && $checkOutDate <= $checkInDate)) {
+            throw new DomainException('Enter a valid move-in date and an optional later move-out date.');
+        }
+
+        $connection->beginTransaction();
+
+        try {
+            $rangeEnd = $checkOutDate ?? '9999-12-31';
+            $placement = Room::assertCanAllocate(
+                $connection,
+                (int) $roomId,
+                $occupancyType,
+                $checkInDate,
+                $rangeEnd
+            );
+            $room = Room::find($connection, (int) $roomId);
+            $requestedBeds = $occupancyType === 'Private Room' ? 2 : 1;
+            if ($room === null || $room['effective_status'] !== 'Available'
+                || (int) $room['available_beds'] < $requestedBeds) {
+                throw new DomainException('This room is full or unavailable and cannot accept a booking request.');
+            }
+
+            $studentQuery = $connection->prepare(
+                'SELECT s.student_id, s.student_name, u.registration_status
+                 FROM students AS s
+                 INNER JOIN users AS u
+                   ON u.user_id = s.user_id
+                  AND u.role = \'student\'
+                  AND u.is_active = 1
+                 WHERE u.user_id = :user_id
+                 ORDER BY s.student_id
+                 LIMIT 2
+                 FOR UPDATE'
+            );
+            $studentQuery->execute(['user_id' => $userId]);
+            $students = $studentQuery->fetchAll();
+            if (count($students) !== 1) {
+                throw new DomainException('An active student account linked to exactly one student record is required to request a room.');
+            }
+            $studentId = (int) $students[0]['student_id'];
+            if ($students[0]['registration_status'] === 'Rejected') {
+                throw new DomainException('Booking requests are unavailable because identity verification was rejected. Contact the dormitory administrator.');
+            }
+
+            self::assertNoStudentConflict(
+                $connection,
+                $studentId,
+                $checkInDate,
+                $rangeEnd,
+                0
+            );
+
+            $insert = $connection->prepare(
+                'INSERT INTO bookings (
+                    student_id, room_id, booking_date, check_in_date, check_out_date,
+                    booking_status, occupancy_type, room_monthly_rent, student_monthly_rent
+                 ) VALUES (
+                    :student_id, :room_id, CURDATE(), :check_in_date, :check_out_date,
+                    \'Pending\', :occupancy_type, :room_monthly_rent, :student_monthly_rent
+                 )'
+            );
+            $insert->execute([
+                'student_id' => $studentId,
+                'room_id' => (int) $roomId,
+                'check_in_date' => $checkInDate,
+                'check_out_date' => $checkOutDate,
+                'occupancy_type' => $occupancyType,
+                'room_monthly_rent' => $placement['monthly_rent'],
+                'student_monthly_rent' => $placement['student_monthly_rent'],
+            ]);
+            $bookingId = (int) $connection->lastInsertId();
+            Student::recordPortalNotification(
+                $connection,
+                $userId,
+                $studentId,
+                'Booking',
+                'Your booking request #' . $bookingId . ' was submitted and is pending administrator review.',
+                $bookingId,
+                'Booking Request Submitted'
+            );
+            AdminNotification::recordForAdministrators(
+                $connection,
+                'Booking',
+                'New Booking Request',
+                $students[0]['student_name'] . ' submitted a booking request for Room '
+                    . $room['room_number'] . ' (booking #' . $bookingId . ').',
+                $bookingId,
+                'booking-submitted:' . $bookingId
+            );
+
+            $connection->commit();
+        } catch (PDOException | DomainException $exception) {
+            if ($connection->inTransaction()) {
+                $connection->rollBack();
+            }
+            throw $exception;
+        }
     }
 
     public static function supportsRejectedStatus(PDO $connection): bool
@@ -118,6 +254,26 @@ class Booking
         return $statement->fetchAll();
     }
 
+    public static function getForStudentUser(PDO $connection, int $userId): array
+    {
+        $statement = $connection->prepare(
+            'SELECT * FROM (' . self::bookingSelectSql() . ') AS booking_rows
+             WHERE student_id IN (
+                SELECT s.student_id
+                FROM students AS s
+                INNER JOIN users AS u ON u.user_id = s.user_id
+                WHERE u.user_id = :user_id
+                  AND u.role = \'student\'
+                  AND u.is_active = 1
+                  AND (SELECT COUNT(*) FROM students AS linked WHERE linked.user_id = u.user_id) = 1
+             )
+             ORDER BY booking_date DESC, booking_id DESC'
+        );
+        $statement->execute(['user_id' => $userId]);
+
+        return $statement->fetchAll();
+    }
+
     public static function find(PDO $connection, int $bookingId): ?array
     {
         $statement = $connection->prepare(
@@ -138,7 +294,8 @@ class Booking
              FROM students s
              INNER JOIN users u ON u.user_id = s.user_id AND u.role = \'student\' AND u.is_active = 1
              INNER JOIN (SELECT user_id FROM students GROUP BY user_id HAVING COUNT(*) = 1) valid_link ON valid_link.user_id = s.user_id
-             WHERE s.residency_status IS NULL OR s.residency_status IN (\'Pending\', \'Active\')
+             WHERE s.residency_status IS NULL
+                OR s.residency_status IN (\'Pending\', \'Pending Move-in\', \'Active\', \'Active Resident\')
              ORDER BY student_name, student_id'
         )->fetchAll();
     }
@@ -165,11 +322,12 @@ class Booking
             }
             if ($booking['check_out_date'] !== null
                 && $booking['check_out_date'] < self::currentDate($connection)) {
-                throw new DomainException('A booking with a past check-out date cannot be approved.');
+                throw new DomainException('A booking with a past move-out date cannot be approved.');
             }
 
             self::lockRooms($connection, [(int) $booking['room_id']]);
             self::lockStudents($connection, [(int) $booking['student_id']]);
+            self::assertStudentEligibleForApproval($connection, (int) $booking['student_id']);
             $range = self::bookingRange($booking);
             self::assertNoStudentConflict(
                 $connection,
@@ -194,6 +352,14 @@ class Booking
             );
 
             $update->execute(['booking_id' => $bookingId]);
+            self::notifyStudent(
+                $connection,
+                (int) $booking['student_id'],
+                'Booking',
+                'Booking request #' . $bookingId . ' was approved. Room assignment and move-in still require administrator confirmation.',
+                $bookingId,
+                'Booking Request Approved'
+            );
             Room::refreshStatus($connection, (int) $booking['room_id']);
             $connection->commit();
         } catch (PDOException | DomainException $exception) {
@@ -213,9 +379,9 @@ class Booking
         self::changeStatus($connection, $bookingId, 'Rejected', ['Pending']);
     }
 
-    public static function cancel(PDO $connection, int $bookingId): void
+    public static function releaseApprovedReservation(PDO $connection, int $bookingId): void
     {
-        self::changeStatus($connection, $bookingId, 'Cancelled', ['Pending', 'Approved']);
+        self::changeStatus($connection, $bookingId, 'Cancelled', ['Approved']);
     }
 
     public static function update(PDO $connection, int $bookingId, array $bookingData): void
@@ -278,7 +444,6 @@ class Booking
                 'student_monthly_rent' => $placement['student_monthly_rent'],
                 'booking_id' => $bookingId,
             ]);
-
             if ($booking['booking_status'] === 'Approved') {
                 Room::refreshStatus($connection, (int) $booking['room_id']);
                 Room::refreshStatus($connection, (int) $bookingData['room_id']);
@@ -299,10 +464,10 @@ class Booking
             || ($booking['stored_status'] === 'Approved' && $booking['effective_status'] === 'Approved');
     }
 
-    public static function canCancel(array $booking): bool
+    public static function canReleaseReservation(array $booking): bool
     {
-        return in_array($booking['stored_status'], ['Pending', 'Approved'], true)
-            && $booking['effective_status'] !== 'Completed';
+        return $booking['stored_status'] === 'Approved'
+            && $booking['effective_status'] === 'Approved';
     }
 
     private static function changeStatus(PDO $connection, int $bookingId, string $newStatus, array $allowedStatuses): void
@@ -329,6 +494,16 @@ class Booking
                 'status' => $newStatus,
                 'booking_id' => $bookingId,
             ]);
+            if ($newStatus === 'Rejected' || $newStatus === 'Cancelled') {
+                self::notifyStudent(
+                    $connection,
+                    (int) $booking['student_id'],
+                    'Booking',
+                    'Booking request #' . $bookingId . ' was ' . strtolower($newStatus) . '.',
+                    $bookingId,
+                    $newStatus === 'Rejected' ? 'Booking Request Rejected' : 'Booking Request Cancelled'
+                );
+            }
             if ($booking['booking_status'] === 'Approved') {
                 Room::refreshStatus($connection, (int) $booking['room_id']);
             }
@@ -361,6 +536,56 @@ class Booking
         $booking = $statement->fetch();
 
         return $booking === false ? null : $booking;
+    }
+
+    private static function assertStudentEligibleForApproval(PDO $connection, int $studentId): void
+    {
+        $statement = $connection->prepare(
+            'SELECT u.is_active, u.registration_status
+             FROM students AS s
+             INNER JOIN users AS u ON u.user_id = s.user_id AND u.role = \'student\'
+             WHERE s.student_id = :student_id
+             FOR UPDATE'
+        );
+        $statement->execute(['student_id' => $studentId]);
+        $account = $statement->fetch();
+        if (!$account || (int) $account['is_active'] !== 1) {
+            throw new DomainException('The linked student account is disabled or unavailable; this booking cannot be approved.');
+        }
+        if ($account['registration_status'] !== null && $account['registration_status'] !== 'Approved') {
+            throw new DomainException('Identity verification must be approved before this booking can be approved.');
+        }
+    }
+
+    private static function notifyStudent(
+        PDO $connection,
+        int $studentId,
+        string $type,
+        string $message,
+        int $bookingId,
+        string $title
+    ): void {
+        $statement = $connection->prepare(
+            'SELECT s.user_id
+             FROM students AS s
+             INNER JOIN users AS u ON u.user_id = s.user_id AND u.role = \'student\'
+             WHERE s.student_id = :student_id
+               AND (SELECT COUNT(*) FROM students AS linked WHERE linked.user_id = u.user_id) = 1'
+        );
+        $statement->execute(['student_id' => $studentId]);
+        $userId = $statement->fetchColumn();
+        if ($userId !== false && $userId !== null) {
+            Student::recordPortalNotification(
+                $connection,
+                (int) $userId,
+                $studentId,
+                $type,
+                $message,
+                $bookingId,
+                $title,
+                'booking:' . strtolower(str_replace(' ', '-', $title)) . ':' . $bookingId
+            );
+        }
     }
 
     private static function lockRooms(PDO $connection, array $roomIds): void

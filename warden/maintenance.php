@@ -144,7 +144,7 @@ include __DIR__ . '/../partials/header.php';
     </p>
 
     <?php if ($panelAction === 'view' && $selectedRequest !== null): ?>
-        <dialog class="record-dialog" aria-labelledby="maintenance-view-title">
+        <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="maintenance-view-title">
             <section class="panel room-context-panel">
                 <div class="panel-head">
                     <div>
@@ -167,7 +167,7 @@ include __DIR__ . '/../partials/header.php';
             </section>
         </dialog>
     <?php elseif ($panelAction === 'status' && $selectedRequest !== null): ?>
-        <dialog class="record-dialog" aria-labelledby="maintenance-status-title">
+        <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="maintenance-status-title">
             <section class="panel room-context-panel">
                 <div class="panel-head">
                     <div>

@@ -340,20 +340,6 @@ include __DIR__ . '/../partials/header.php';
         </div>
     <?php endif; ?>
 
-    <?php if ($unassignedPayments !== []): ?>
-        <section class="panel room-list-panel payment-reconciliation-panel">
-            <div class="panel-head"><div><h2>Legacy payments needing review</h2><p>Billing months are assigned only after an administrator confirms the source records. Payment amounts and statuses are preserved.</p></div></div>
-            <div class="table-container"><table class="room-table"><thead><tr><th>Payment</th><th>Student record</th><th>Date / method</th><th>Source</th><th>Amount / status</th><th>Reconciliation</th></tr></thead><tbody>
-            <?php foreach ($unassignedPayments as $legacyPayment): ?>
-                <tr><td>#<?= (int)$legacyPayment['payment_id'] ?></td><td><?= htmlspecialchars($legacyPayment['student_name'] ?? ('Missing student #'.(int)$legacyPayment['student_id']),ENT_QUOTES,'UTF-8') ?> · #<?= (int)$legacyPayment['student_id'] ?></td><td><?= htmlspecialchars($legacyPayment['payment_date'],ENT_QUOTES,'UTF-8') ?> · <?= htmlspecialchars($legacyPayment['payment_method'] ?? 'Unknown method',ENT_QUOTES,'UTF-8') ?></td><td><?= htmlspecialchars($legacyPayment['payment_source'] ?? 'Historical / unknown',ENT_QUOTES,'UTF-8') ?></td><td>₱<?= number_format((float)$legacyPayment['amount'],2) ?> · <?= htmlspecialchars($legacyPayment['payment_status'],ENT_QUOTES,'UTF-8') ?></td><td>
-                <?php if ($legacyPayment['student_name'] !== null && $legacyPayment['occupancy_type'] !== null && $legacyPayment['agreed_monthly_rent'] !== null): ?>
-                <form method="post" class="payment-reconcile-form"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken,ENT_QUOTES,'UTF-8') ?>"><input type="hidden" name="action" value="reconcile-billing-month"><input type="hidden" name="payment_id" value="<?= (int)$legacyPayment['payment_id'] ?>"><label><span class="sr-only">Verified billing month for payment #<?= (int)$legacyPayment['payment_id'] ?></span><input type="month" name="billing_month" value="<?= htmlspecialchars($currentBillingMonth,ENT_QUOTES,'UTF-8') ?>" required></label><label class="payment-reconcile-confirm"><input type="checkbox" name="confirm_reconciliation" value="yes" required><span>Source confirms month</span></label><button type="submit" class="room-button room-button-secondary">Assign month</button></form>
-                <?php else: ?><span class="payment-subtext">Needs student link and confirmed rental agreement before a bill can be associated.</span><?php endif; ?></td></tr>
-            <?php endforeach; ?>
-            </tbody></table></div>
-        </section>
-    <?php endif; ?>
-
     <?php if ($students === []): ?>
         <div class="room-notice" role="status">No students available. Register students first.</div>
     <?php endif; ?>
@@ -523,7 +509,7 @@ include __DIR__ . '/../partials/header.php';
     </dialog>
 
     <?php if ($panelAction === 'view'): ?>
-            <dialog class="record-dialog" aria-labelledby="payment-view-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="payment-view-title">
                 <section class="panel room-context-panel payment-dialog-panel">
                     <div class="panel-head">
                         <div>
@@ -561,7 +547,7 @@ include __DIR__ . '/../partials/header.php';
                 </section>
             </dialog>
         <?php elseif ($panelAction === 'verify'): ?>
-            <dialog class="record-dialog" aria-labelledby="payment-confirm-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="payment-confirm-title">
                 <section class="panel room-context-panel payment-dialog-panel payment-confirm-panel">
                     <div class="panel-head">
                         <div>
@@ -587,7 +573,7 @@ include __DIR__ . '/../partials/header.php';
                 </section>
             </dialog>
         <?php elseif ($panelAction === 'reject'): ?>
-            <dialog class="record-dialog" aria-labelledby="payment-reject-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="payment-reject-title">
                 <section class="panel room-context-panel payment-dialog-panel">
                     <div class="panel-head">
                         <div>
@@ -736,6 +722,58 @@ include __DIR__ . '/../partials/header.php';
             <a href="#" class="danger" role="menuitem" data-record-action="reject"><?= icon('reject', 16) ?><span>Reject Payment</span></a>
         </div>
     </section>
+
+    <?php if ($unassignedPayments !== []): ?>
+        <details class="panel room-list-panel admin-review-accordion payment-reconciliation-panel" data-review-table>
+            <summary class="admin-review-summary">
+                <span><strong>Legacy Payments Needing Review</strong><small>Reconcile historical billing months without changing payment amounts or statuses.</small></span>
+                <span class="admin-review-count"><?= number_format(count($unassignedPayments)) ?> unresolved</span>
+            </summary>
+            <div class="admin-review-content">
+                <div class="admin-review-controls payment-legacy-review-controls">
+                    <label class="room-field">
+                        <span>Search legacy payments</span>
+                        <input type="search" data-review-search placeholder="Payment ID, student, date, method">
+                    </label>
+                    <div class="admin-review-pagination" aria-label="Legacy payment pagination">
+                        <button class="room-button room-button-secondary" type="button" data-review-prev>Previous</button>
+                        <span data-review-page>Page 1</span>
+                        <button class="room-button room-button-secondary" type="button" data-review-next>Next</button>
+                    </div>
+                </div>
+                <div class="table-container">
+                    <table class="room-table admin-compact-table">
+                        <thead><tr><th>Payment</th><th>Student record</th><th>Date / method</th><th>Source</th><th>Amount / status</th><th>Reconciliation</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($unassignedPayments as $legacyPayment): ?>
+                            <tr>
+                                <td>#<?= (int) $legacyPayment['payment_id'] ?></td>
+                                <td><?= htmlspecialchars($legacyPayment['student_name'] ?? ('Missing student #' . (int) $legacyPayment['student_id']), ENT_QUOTES, 'UTF-8') ?> · #<?= (int) $legacyPayment['student_id'] ?></td>
+                                <td><?= htmlspecialchars($legacyPayment['payment_date'], ENT_QUOTES, 'UTF-8') ?> · <?= htmlspecialchars($legacyPayment['payment_method'] ?? 'Unknown method', ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($legacyPayment['payment_source'] ?? 'Historical / unknown', ENT_QUOTES, 'UTF-8') ?></td>
+                                <td>₱<?= number_format((float) $legacyPayment['amount'], 2) ?> · <?= htmlspecialchars($legacyPayment['payment_status'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td>
+                                    <?php if ($legacyPayment['student_name'] !== null && $legacyPayment['occupancy_type'] !== null && $legacyPayment['agreed_monthly_rent'] !== null): ?>
+                                        <form method="post" class="payment-reconcile-form">
+                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="action" value="reconcile-billing-month">
+                                            <input type="hidden" name="payment_id" value="<?= (int) $legacyPayment['payment_id'] ?>">
+                                            <label><span class="sr-only">Verified billing month for payment #<?= (int) $legacyPayment['payment_id'] ?></span><input type="month" name="billing_month" value="<?= htmlspecialchars($currentBillingMonth, ENT_QUOTES, 'UTF-8') ?>" required></label>
+                                            <label class="payment-reconcile-confirm"><input type="checkbox" name="confirm_reconciliation" value="yes" required><span>Source confirms month</span></label>
+                                            <button type="submit" class="room-button room-button-secondary">Assign month</button>
+                                        </form>
+                                    <?php else: ?>
+                                        <span class="payment-subtext">Needs student link and confirmed rental agreement before a bill can be associated.</span>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </details>
+    <?php endif; ?>
 </div>
 
 <?php include __DIR__ . '/../partials/footer.php'; ?>

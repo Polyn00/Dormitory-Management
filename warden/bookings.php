@@ -21,7 +21,7 @@ $roomIds = array_map('strval', array_column($rooms, 'room_id'));
 $supportsRejected = Booking::supportsRejectedStatus($connection);
 $currentDate = Booking::currentDate($connection);
 $errors = [];
-$validActions = ['view', 'edit', 'approve', 'reject', 'cancel'];
+$validActions = ['view', 'edit', 'approve', 'reject', 'release'];
 $panelAction = $_SERVER['REQUEST_METHOD'] === 'POST'
     ? (isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '')
     : (isset($_GET['action']) && is_string($_GET['action']) ? $_GET['action'] : '');
@@ -108,17 +108,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Booking date must be a valid date no later than today.';
         }
         if ($checkInInput !== '' && $checkInDate === null) {
-            $errors[] = 'Enter a valid check-in date.';
+            $errors[] = 'Enter a valid move-in date.';
         }
         if ($checkOutInput !== '' && $checkOutDate === null) {
-            $errors[] = 'Enter a valid check-out date.';
+            $errors[] = 'Enter a valid move-out date.';
         }
         if ($checkInDate !== null && $bookingDate !== null && $checkInDate < $bookingDate) {
-            $errors[] = 'Check-in date cannot be before the booking date.';
+            $errors[] = 'Move-in date cannot be before the booking date.';
         }
         $dateStart = $checkInDate ?? $bookingDate;
         if ($checkOutDate !== null && $dateStart !== null && $checkOutDate <= $dateStart) {
-            $errors[] = 'Check-out date must be after the check-in date.';
+            $errors[] = 'Move-out date must be after the move-in date.';
         }
 
         if ($errors === []) {
@@ -144,7 +144,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $errors[] = 'The booking could not be updated because of a database error.';
             }
         }
-    } elseif (in_array($panelAction, ['approve', 'reject', 'cancel'], true)) {
+    } elseif (in_array($panelAction, ['approve', 'reject', 'release'], true)) {
         $bookingId = $parseId($_POST['booking_id'] ?? 0);
         if ($bookingId < 1) {
             $errors[] = 'The booking to update could not be identified.';
@@ -157,13 +157,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } elseif ($panelAction === 'reject') {
                     Booking::reject($connection, $bookingId);
                 } else {
-                    Booking::cancel($connection, $bookingId);
+                    Booking::releaseApprovedReservation($connection, $bookingId);
                 }
 
                 $successMessage = [
                     'approve' => 'Booking approved successfully.',
                     'reject' => 'Booking rejected.',
-                    'cancel' => 'Booking cancelled.',
+                    'release' => 'Approved reservation released. The booking record remains in history.',
                 ];
                 $_SESSION['booking_flash'] = [
                     'type' => 'success',
@@ -199,7 +199,7 @@ if ($panelAction !== '') {
         || ($panelAction === 'approve' && $selectedBooking['stored_status'] !== 'Pending')
         || ($panelAction === 'reject'
             && (!$supportsRejected || $selectedBooking['stored_status'] !== 'Pending'))
-        || ($panelAction === 'cancel' && !Booking::canCancel($selectedBooking))) {
+        || ($panelAction === 'release' && !Booking::canReleaseReservation($selectedBooking))) {
         $errors[] = $panelAction === 'reject' && !$supportsRejected
             ? 'The Rejected status is not available until the database migration is applied.'
             : 'This action is not available for the booking’s current status.';
@@ -296,7 +296,7 @@ include __DIR__ . '/../partials/header.php';
         ?>
 
         <?php if ($panelAction === 'view'): ?>
-            <dialog class="record-dialog" aria-labelledby="booking-view-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="booking-view-title">
                 <section class="panel room-context-panel booking-dialog-panel">
                     <div class="panel-head">
                         <div>
@@ -311,18 +311,25 @@ include __DIR__ . '/../partials/header.php';
                         <div><dt>Requested Room</dt><dd><?= htmlspecialchars($roomNumber, ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Currently Assigned Room</dt><dd><?= htmlspecialchars($selectedBooking['assigned_room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Booking Date</dt><dd><?= htmlspecialchars($selectedBooking['booking_date'], ENT_QUOTES, 'UTF-8') ?></dd></div>
-                        <div><dt>Check-in Date</dt><dd><?= htmlspecialchars($selectedBooking['check_in_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
-                        <div><dt>Check-out Date</dt><dd><?= htmlspecialchars($selectedBooking['check_out_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Move-in Date</dt><dd><?= htmlspecialchars($selectedBooking['check_in_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Move-out Date</dt><dd><?= htmlspecialchars($selectedBooking['check_out_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Room Capacity</dt><dd><?= number_format((int) $selectedBooking['room_capacity']) ?> beds</dd></div>
                         <div><dt>Occupancy Type</dt><dd><?= htmlspecialchars($selectedBooking['occupancy_type'] ?? 'Needs review', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Full Room Rate</dt><dd>₱<?= number_format((float) ($selectedBooking['room_monthly_rent'] ?? $selectedBooking['monthly_rent']), 2) ?></dd></div>
                         <div><dt>Student Monthly Rent</dt><dd><?= $selectedBooking['student_monthly_rent'] === null ? 'Needs agreement review' : '₱' . number_format((float) $selectedBooking['student_monthly_rent'], 2) ?></dd></div>
                         <div><dt>Booking Status</dt><dd><span class="booking-status <?= htmlspecialchars($bookingStatusClass, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($selectedBooking['effective_status'], ENT_QUOTES, 'UTF-8') ?></span></dd></div>
                     </dl>
+                    <?php if (Booking::canReleaseReservation($selectedBooking)): ?>
+                        <div class="room-form-actions booking-detail-actions">
+                            <a class="room-button room-button-danger" href="bookings.php?action=release&amp;id=<?= (int) $selectedBooking['booking_id'] ?>">
+                                <?= icon('delete') ?><span>Release Reservation</span>
+                            </a>
+                        </div>
+                    <?php endif; ?>
                 </section>
             </dialog>
         <?php elseif ($panelAction === 'edit'): ?>
-            <dialog class="record-dialog" aria-labelledby="booking-edit-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="booking-edit-title">
                 <section class="panel room-context-panel booking-dialog-panel">
                     <div class="panel-head">
                         <div>
@@ -377,11 +384,11 @@ include __DIR__ . '/../partials/header.php';
                                 <input id="booking-date" name="booking_date" type="date" max="<?= htmlspecialchars($currentDate, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($formBooking['booking_date'], ENT_QUOTES, 'UTF-8') ?>" required>
                             </label>
                             <label class="room-field" for="booking-check-in">
-                                <span>Requested Check-in</span>
+                                <span>Requested Move-in</span>
                                 <input id="booking-check-in" name="check_in_date" type="date" value="<?= htmlspecialchars($formBooking['check_in_date'], ENT_QUOTES, 'UTF-8') ?>">
                             </label>
                             <label class="room-field" for="booking-check-out">
-                                <span>Requested Check-out</span>
+                                <span>Requested Move-out</span>
                                 <input id="booking-check-out" name="check_out_date" type="date" value="<?= htmlspecialchars($formBooking['check_out_date'], ENT_QUOTES, 'UTF-8') ?>">
                             </label>
                         </div>
@@ -396,15 +403,15 @@ include __DIR__ . '/../partials/header.php';
             $confirmHeading = [
                 'approve' => 'Approve Booking?',
                 'reject' => 'Reject Booking?',
-                'cancel' => 'Cancel Booking?',
+                'release' => 'Release Approved Reservation?',
             ][$panelAction];
             $confirmMessage = [
                 'approve' => 'The system will recheck date conflicts and room capacity before approval.',
                 'reject' => 'This request will be marked Rejected. It can no longer be approved.',
-                'cancel' => 'This reservation will be cancelled and its room capacity released.',
+                'release' => 'Confirm that the customer no longer plans to proceed. The reservation will be released, and the booking will remain in history as Cancelled.',
             ][$panelAction];
             ?>
-            <dialog class="record-dialog" aria-labelledby="booking-confirm-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="booking-confirm-title">
                 <section class="panel room-context-panel booking-dialog-panel booking-confirm-panel">
                     <div class="panel-head">
                         <div>
@@ -418,10 +425,14 @@ include __DIR__ . '/../partials/header.php';
                         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                         <input type="hidden" name="action" value="<?= htmlspecialchars($panelAction, ENT_QUOTES, 'UTF-8') ?>">
                         <input type="hidden" name="booking_id" value="<?= (int) $selectedBooking['booking_id'] ?>">
-                        <input type="hidden" name="confirm_action" value="yes">
+                        <?php if ($panelAction === 'release'): ?>
+                            <label class="booking-release-confirm"><input type="checkbox" name="confirm_action" value="yes" required><span>I confirmed the customer has withdrawn this reservation.</span></label>
+                        <?php else: ?>
+                            <input type="hidden" name="confirm_action" value="yes">
+                        <?php endif; ?>
                         <button class="room-button <?= $panelAction === 'approve' ? 'room-button-primary' : 'room-button-danger' ?>" type="submit">
                             <?= icon($panelAction === 'approve' ? 'check' : ($panelAction === 'reject' ? 'reject' : 'delete')) ?>
-                            <span><?= htmlspecialchars(ucfirst($panelAction), ENT_QUOTES, 'UTF-8') ?> Booking</span>
+                            <span><?= $panelAction === 'release' ? 'Release Reservation' : htmlspecialchars(ucfirst($panelAction) . ' Booking', ENT_QUOTES, 'UTF-8') ?></span>
                         </button>
                         <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Keep Booking</button>
                     </form>
@@ -486,8 +497,8 @@ include __DIR__ . '/../partials/header.php';
                         <th>Room</th>
                         <th>Occupancy / Rent</th>
                         <th>Booking Date</th>
-                        <th>Check-in</th>
-                        <th>Check-out</th>
+                        <th>Move-in</th>
+                        <th>Move-out</th>
                         <th>Status</th>
                         <th>Actions</th>
                     </tr>
@@ -509,10 +520,8 @@ include __DIR__ . '/../partials/header.php';
                                     $rowActions['reject'] = 'bookings.php?action=reject&id=' . (int) $booking['booking_id'];
                                 }
                                 $rowActions['edit'] = 'bookings.php?action=edit&id=' . (int) $booking['booking_id'];
-                                $rowActions['cancel'] = 'bookings.php?action=cancel&id=' . (int) $booking['booking_id'];
                             } elseif ($booking['stored_status'] === 'Approved' && $rowStatus === 'Approved') {
                                 $rowActions['edit'] = 'bookings.php?action=edit&id=' . (int) $booking['booking_id'];
-                                $rowActions['cancel'] = 'bookings.php?action=cancel&id=' . (int) $booking['booking_id'];
                             }
                             ?>
                             <tr>
@@ -554,7 +563,6 @@ include __DIR__ . '/../partials/header.php';
             <a href="#" role="menuitem" data-record-action="approve"><?= icon('check', 16) ?><span>Approve</span></a>
             <a class="danger" href="#" role="menuitem" data-record-action="reject"><?= icon('reject', 16) ?><span>Reject</span></a>
             <a href="#" role="menuitem" data-record-action="edit"><?= icon('edit', 16) ?><span>Edit</span></a>
-            <a class="danger" href="#" role="menuitem" data-record-action="cancel"><?= icon('delete', 16) ?><span>Cancel Booking</span></a>
         </div>
     </section>
 </div>

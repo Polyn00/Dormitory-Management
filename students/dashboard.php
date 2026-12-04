@@ -9,46 +9,73 @@ if (Payment::normalizeBillingMonth($month) === null) {
     $month = Payment::currentBillingMonth($connection);
 }
 
-$summary = $portalStudent
+$summary = $portalStudent && $portalIsActiveResident
     ? Payment::getMonthlySummary($connection, (int) $portalStudent['student_id'], $month)
     : null;
+$bookingRecords = $portalStudent
+    ? Booking::getForStudentUser($connection, $portalUserId)
+    : [];
+$latestBooking = $bookingRecords[0] ?? null;
 $assignmentState = $portalStudent
     ? Student::getCurrentRoomAssignmentState($connection, (int) $portalStudent['student_id'])
-    : ['under_review' => false, 'approved_bookings' => [], 'conflicts' => []];
-$currentApprovedBooking = null;
-foreach ($assignmentState['approved_bookings'] as $approvedBooking) {
-    if ((string) $approvedBooking['room_number'] === (string) ($portalStudent['room_number'] ?? '')) {
-        $currentApprovedBooking = $approvedBooking;
-        break;
-    }
-}
+    : ['under_review' => false, 'approved_bookings' => [], 'reservation_booking' => null, 'conflicts' => []];
+$reservationBooking = $assignmentState['reservation_booking'] ?? null;
+$roomUnderReview = $assignmentState['under_review'];
+$roomNumber = $roomUnderReview
+    ? null
+    : ($portalStudent['room_number'] ?? ($reservationBooking['room_number'] ?? null));
 
 $portalRoom = null;
-if ($portalStudent && $portalStudent['room_number']) {
+if ($portalStudent && $roomNumber !== null) {
     $roomQuery = $connection->prepare(
         'SELECT room_id, room_number, capacity FROM rooms WHERE room_number = :room_number'
     );
-    $roomQuery->execute(['room_number' => $portalStudent['room_number']]);
+    $roomQuery->execute(['room_number' => $roomNumber]);
     $portalRoom = $roomQuery->fetch() ?: null;
 }
-$roomUnderReview = $assignmentState['under_review'];
-
-$checkinDate = $roomUnderReview
+$scheduledMoveInDate = $roomUnderReview
     ? null
-    : ($portalStudent['move_in_date'] ?? ($currentApprovedBooking['check_in_date'] ?? ($currentApprovedBooking['booking_date'] ?? null)));
-$checkoutDate = $roomUnderReview
-    ? null
-    : ($portalStudent['move_out_date'] ?? ($currentApprovedBooking['check_out_date'] ?? null));
-$residencyStatus = $portalStudent['residency_status'] ?? null;
-$occupancyType = $portalStudent['occupancy_type'] ?? null;
+    : ($reservationBooking['check_in_date'] ?? ($portalStudent['move_in_date'] ?? null));
+$actualMoveInDate = $portalIsActiveResident || in_array($portalStudent['residency_status'] ?? null, ['Moved Out', 'Inactive'], true)
+    ? ($portalStudent['move_in_date'] ?? null)
+    : null;
+$rawResidencyStatus = $portalStudent['residency_status'] ?? null;
+$residencyStatus = Student::residencyLabel($rawResidencyStatus);
+if ($rawResidencyStatus === null && $reservationBooking !== null) {
+    $residencyStatus = 'Reserved';
+}
+$identityStatus = $portalStudent['identity_verification_status'] ?? null;
+$identityStatusLabel = match ($identityStatus) {
+    'Pending' => 'Pending',
+    'Approved' => 'Verified',
+    'Rejected' => 'Rejected',
+    default => 'Not recorded',
+};
+$latestBookingStatus = $latestBooking === null
+    ? 'No booking'
+    : (string) $latestBooking['effective_status'];
+$roomAssignmentStatus = $roomUnderReview
+    ? 'Under review'
+    : (!empty($portalStudent['room_number'])
+        ? 'Assigned'
+        : ($reservationBooking !== null ? 'Reserved — awaiting move-in' : 'Not yet assigned'));
+$occupancyType = $portalStudent['occupancy_type'] ?? ($reservationBooking['occupancy_type'] ?? null);
+$maintenanceRequests = $portalStudent
+    ? MaintenanceRequest::getForStudentUser($connection, $portalUserId)
+    : [];
+$openMaintenanceCount = count(array_filter(
+    $maintenanceRequests,
+    static fn(array $request): bool => in_array($request['maintenance_status'], ['Pending', 'In Progress'], true)
+));
+$latestMaintenance = $maintenanceRequests[0] ?? null;
 $paymentSummary = $summary ?? [
     'monthly_rent' => null,
     'total_paid' => '0.00',
     'remaining_balance' => null,
     'available_for_new_payment' => null,
-    'payment_status' => 'Needs Agreement Review',
+    'payment_status' => $portalIsActiveResident ? 'Needs Agreement Review' : 'Not applicable',
 ];
-$rentConfirmed = $paymentSummary['monthly_rent'] !== null;
+$rentConfirmed = $portalIsActiveResident && $paymentSummary['monthly_rent'] !== null;
 $canSubmitPayment = $rentConfirmed
     && !($paymentSummary['room_assignment_pending'] ?? false)
     && $paymentSummary['available_for_new_payment'] !== null
@@ -65,8 +92,8 @@ $name = (string) ($portalStudent['student_name'] ?? 'Student');
 $firstName = preg_split('/\s+/', trim($name))[0] ?: 'Student';
 
 render_student_header(
-    'Student Dashboard',
-    'Your room, residency, and current billing at a glance.',
+    $portalStudent ? 'Welcome back, ' . $firstName . '!' : 'Student Dashboard',
+    '',
     'student-dashboard',
     $portalMenu
 );
@@ -85,73 +112,97 @@ render_student_header(
             <p>This login is not linked to exactly one active student record. Contact the administrator to review the account link.</p>
         </section>
     <?php else: ?>
-        <section class="student-welcome">
-            <div>
-                <span class="student-eyebrow">STUDENT PORTAL</span>
-                <h2>Welcome back, <?= $esc($firstName) ?></h2>
-                <p>Your current dormitory overview.</p>
+        <?php if ($identityStatus === 'Rejected'): ?>
+            <div class="room-notice error" role="status">
+                Identity verification was rejected. <?= $esc($portalStudent['identity_rejection_reason'] ?? 'Contact the dormitory administrator for assistance.') ?>
             </div>
-        </section>
+        <?php elseif ($identityStatus === 'Pending'): ?>
+            <div class="room-notice" role="status">Your identity verification is pending administrator review. You can browse rooms and submit booking requests while you wait.</div>
+        <?php endif; ?>
 
         <?php if ($roomUnderReview): ?>
             <p class="student-assignment-note" role="status">Your room assignment is under review.</p>
         <?php endif; ?>
 
         <section class="cards student-summary-cards" aria-label="Student summary">
-            <article class="card sky">
-                <div class="card-icon"><?= icon('rooms') ?></div>
-                <div class="card-info"><p>Assigned Room</p><h2><?= $esc($roomUnderReview ? 'Under review' : ($portalStudent['room_number'] ?? 'Not assigned')) ?></h2></div>
-            </article>
             <article class="card mint">
-                <div class="card-icon"><?= icon('payments') ?></div>
-                <div class="card-info"><p>Monthly Rent</p><h2><?= $rentConfirmed ? $money($paymentSummary['monthly_rent']) : 'Not finalized' ?></h2></div>
+                <div class="card-icon"><?= icon('check') ?></div>
+                <div class="card-info"><p>Identity Verification</p><h2><?= $esc($identityStatusLabel) ?></h2></div>
             </article>
             <article class="card lavender">
-                <div class="card-icon"><?= icon('payments') ?></div>
-                <div class="card-info"><p>Remaining Balance</p><h2><?= $rentConfirmed ? $money($paymentSummary['remaining_balance']) : 'Not finalized' ?></h2></div>
+                <div class="card-icon"><?= icon('bookings') ?></div>
+                <div class="card-info"><p>Booking Status</p><h2><?= $esc($latestBookingStatus) ?></h2></div>
+            </article>
+            <article class="card sky">
+                <div class="card-icon"><?= icon('rooms') ?></div>
+                <div class="card-info"><p>Room Assignment</p><h2><?= $esc($roomAssignmentStatus) ?></h2></div>
             </article>
             <article class="card lime">
                 <div class="card-icon"><?= icon('check') ?></div>
-                <div class="card-info"><p>Residency Status</p><h2><?= $esc($residencyStatus ?? 'Under review') ?></h2></div>
+                <div class="card-info"><p>Residency Status</p><h2><?= $esc($residencyStatus) ?></h2></div>
             </article>
         </section>
 
         <section class="student-dashboard-grid">
             <article class="panel student-dashboard-panel">
-                <div class="student-dashboard-panel-heading"><h2>Current Room</h2></div>
+                <div class="student-dashboard-panel-heading"><h2><?= $reservationBooking !== null && empty($portalStudent['room_number']) ? 'Room Reservation' : 'Room Assignment' ?></h2></div>
                 <dl class="student-dashboard-details">
-                    <div><dt>Room Number</dt><dd><?= $esc($roomUnderReview ? 'Under review' : ($portalStudent['room_number'] ?? 'Not assigned')) ?></dd></div>
+                    <div><dt>Room Number</dt><dd><?= $esc($roomUnderReview ? 'Under review' : ($roomNumber ?? 'Not assigned')) ?></dd></div>
                     <div><dt>Bed Capacity</dt><dd><?= $roomUnderReview ? 'Under review' : ($portalRoom ? (int) $portalRoom['capacity'] : 'Not assigned') ?></dd></div>
                     <div><dt>Occupancy Type</dt><dd><?= $esc($roomUnderReview ? 'Under review' : ($occupancyType ?? 'Not finalized')) ?></dd></div>
-                    <div><dt>Check-in Date</dt><dd><?= $esc($roomUnderReview ? 'Under review' : $dateLabel($checkinDate)) ?></dd></div>
-                    <div><dt>Expected Check-out Date</dt><dd><?= $esc($roomUnderReview ? 'Under review' : $dateLabel($checkoutDate)) ?></dd></div>
-                    <div><dt>Residency Status</dt><dd><?= $esc($residencyStatus ?? 'Under review') ?></dd></div>
+                    <div><dt>Booking Status</dt><dd><?= $esc($reservationBooking !== null ? 'Approved' : $latestBookingStatus) ?></dd></div>
+                    <div><dt>Scheduled Move-in</dt><dd><?= $esc($roomUnderReview ? 'Under review' : $dateLabel($scheduledMoveInDate)) ?></dd></div>
+                    <div><dt>Actual Move-in</dt><dd><?= $esc($roomUnderReview ? 'Under review' : $dateLabel($actualMoveInDate)) ?></dd></div>
+                    <div><dt>Residency Status</dt><dd><?= $esc($residencyStatus) ?></dd></div>
                 </dl>
-                <a class="room-button room-button-secondary student-dashboard-action" href="room.php">View Room</a>
+                <?php if ($roomNumber !== null && !$roomUnderReview): ?>
+                    <a class="room-button room-button-secondary student-dashboard-action" href="room.php">View Room</a>
+                <?php else: ?>
+                    <a class="room-button room-button-primary student-dashboard-action" href="../public/rooms.php">Explore Available Rooms</a>
+                <?php endif; ?>
             </article>
 
             <article class="panel student-dashboard-panel">
                 <div class="student-dashboard-panel-heading"><h2>Monthly Payment Overview</h2></div>
-                <form method="get" action="dashboard.php" class="student-month-picker">
-                    <label class="room-field" for="dashboard-billing-month">
-                        <span>Billing Month</span>
-                        <input id="dashboard-billing-month" type="month" name="billing_month" value="<?= $esc($month) ?>" required>
-                    </label>
-                    <button class="room-button room-button-secondary" type="submit">View</button>
-                </form>
-                <dl class="student-dashboard-details student-payment-details">
-                    <div><dt>Agreed Monthly Rent</dt><dd><?= $rentConfirmed ? $money($paymentSummary['monthly_rent']) : 'Not finalized' ?></dd></div>
-                    <div><dt>Verified Payments</dt><dd><?= $money($paymentSummary['total_paid']) ?></dd></div>
-                    <div><dt>Remaining Balance</dt><dd><?= $rentConfirmed ? $money($paymentSummary['remaining_balance']) : 'Not finalized' ?></dd></div>
-                    <div><dt>Payment Status</dt><dd><span class="payment-status student-dashboard-payment-status <?= $esc($paymentStatusClass) ?>"><?= $esc($paymentStatus) ?></span></dd></div>
-                </dl>
-                <?php if ($canSubmitPayment): ?>
-                <a class="room-button room-button-primary student-dashboard-action" href="payments.php?billing_month=<?= rawurlencode(substr($month, 0, 7)) ?>">Submit Payment</a>
+                <?php if (!$portalIsActiveResident): ?>
+                    <dl class="student-dashboard-details student-payment-details">
+                        <div><dt>Monthly balance</dt><dd>Not applicable</dd></div>
+                    </dl>
+                    <p class="student-payment-unavailable">Monthly billing becomes available after identity verification, room assignment, and move-in confirmation.</p>
                 <?php else: ?>
-                    <p class="student-payment-unavailable">
-                        <?= $rentConfirmed ? 'No payable balance for this month.' : 'Payment submission is unavailable until your rental agreement is finalized.' ?>
-                    </p>
-                    <button class="room-button room-button-primary student-dashboard-action" type="button" disabled>Submit Payment</button>
+                    <form method="get" action="dashboard.php" class="student-month-picker">
+                        <label class="room-field" for="dashboard-billing-month">
+                            <span>Billing Month</span>
+                            <input id="dashboard-billing-month" type="month" name="billing_month" value="<?= $esc($month) ?>" required>
+                        </label>
+                        <button class="room-button room-button-secondary" type="submit">View</button>
+                    </form>
+                    <dl class="student-dashboard-details student-payment-details">
+                        <div><dt>Agreed Monthly Rent</dt><dd><?= $rentConfirmed ? $money($paymentSummary['monthly_rent']) : 'Not finalized' ?></dd></div>
+                        <div><dt>Verified Payments</dt><dd><?= $money($paymentSummary['total_paid']) ?></dd></div>
+                        <div><dt>Remaining Balance</dt><dd><?= $rentConfirmed ? $money($paymentSummary['remaining_balance']) : 'Not finalized' ?></dd></div>
+                        <div><dt>Payment Status</dt><dd><span class="payment-status student-dashboard-payment-status <?= $esc($paymentStatusClass) ?>"><?= $esc($paymentStatus) ?></span></dd></div>
+                    </dl>
+                    <?php if ($canSubmitPayment): ?>
+                        <a class="room-button room-button-primary student-dashboard-action" href="payments.php?billing_month=<?= rawurlencode(substr($month, 0, 7)) ?>">Submit Payment</a>
+                    <?php else: ?>
+                        <p class="student-payment-unavailable"><?= $rentConfirmed ? 'No payable balance for this month.' : 'Payment submission is unavailable until your rental agreement is finalized.' ?></p>
+                        <button class="room-button room-button-primary student-dashboard-action" type="button" disabled>Submit Payment</button>
+                    <?php endif; ?>
+                <?php endif; ?>
+            </article>
+
+            <article class="panel student-dashboard-panel student-dashboard-maintenance">
+                <div class="student-dashboard-panel-heading"><h2>Maintenance Requests</h2></div>
+                <dl class="student-dashboard-details">
+                    <div><dt>Open requests</dt><dd><?= $openMaintenanceCount ?></dd></div>
+                    <div><dt>Latest request</dt><dd><?= $latestMaintenance ? '#' . (int) $latestMaintenance['maintenance_id'] . ' · ' . $latestMaintenance['maintenance_status'] : 'None yet' ?></dd></div>
+                </dl>
+                <?php if ($portalIsActiveResident): ?>
+                    <a class="room-button room-button-secondary student-dashboard-action" href="maintenance.php">View Maintenance Requests</a>
+                <?php else: ?>
+                    <p class="student-payment-unavailable">Request submission is available after your move-in is confirmed.</p>
+                    <a class="room-button room-button-secondary student-dashboard-action" href="maintenance.php">View Maintenance</a>
                 <?php endif; ?>
             </article>
         </section>

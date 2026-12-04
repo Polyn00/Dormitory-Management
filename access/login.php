@@ -1,8 +1,15 @@
 <?php
-  session_start();
-  require_once __DIR__ . '/../models/Database.php';
+  require_once __DIR__ . '/../partials/session.php';
+  require_once __DIR__ . '/../models/database.php';
+  require_once __DIR__ . '/_helpers.php';
 
   $error = '';
+  $connection = Database::connect();
+  $roomIdValue = $_SERVER['REQUEST_METHOD'] === 'POST'
+      ? ($_POST['room_id'] ?? '')
+      : ($_GET['room_id'] ?? '');
+  $roomId = auth_read_room_id($connection, $roomIdValue);
+  $csrfToken = auth_csrf_token();
 
   if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $username = isset($_POST['username']) && is_string($_POST['username'])
@@ -12,19 +19,26 @@
           ? $_POST['password']
           : '';
 
-      $stmt = Database::connect()->prepare(
-          'SELECT user_id, password_hash, role
+      if (!auth_csrf_is_valid($_POST['csrf_token'] ?? null)) {
+          $error = 'Your session expired. Reload the page and try again.';
+      }
+
+      $stmt = $connection->prepare(
+          'SELECT user_id, password_hash, role, is_active, registration_status, registration_room_id
            FROM users
            WHERE (username = :username OR email_address = :email_address)
-             AND is_active = 1
            LIMIT 2'
       );
-      $stmt->execute([
-          'username' => $username,
-          'email_address' => $username,
-      ]);
-      $matchingUsers = $stmt->fetchAll();
-      $user = count($matchingUsers) === 1 ? $matchingUsers[0] : false;
+      if ($error === '') {
+          $stmt->execute([
+              'username' => $username,
+              'email_address' => $username,
+          ]);
+          $matchingUsers = $stmt->fetchAll();
+          $user = count($matchingUsers) === 1 ? $matchingUsers[0] : false;
+      } else {
+          $user = false;
+      }
 
       $storedPassword = $user['password_hash'] ?? '';
       $passwordInfo = $user ? password_get_info($storedPassword) : ['algo' => null];
@@ -34,26 +48,39 @@
           : password_verify($password, $storedPassword));
 
       if ($passwordIsValid) {
-          if ($isLegacyPassword || password_needs_rehash($storedPassword, PASSWORD_DEFAULT)) {
-              $newPasswordHash = password_hash($password, PASSWORD_DEFAULT);
-              $upgrade = Database::connect()->prepare(
-                  'UPDATE users SET password_hash = ? WHERE user_id = ? AND password_hash = ?'
-              );
-              $upgrade->execute([$newPasswordHash, $user['user_id'], $storedPassword]);
+          if ((int) $user['is_active'] !== 1
+              || !in_array($user['role'], ['admin', 'student'], true)) {
+              $error = 'Your account is inactive or requires administrator review. Contact the dormitory administrator for assistance.';
+          } else {
+              if ($isLegacyPassword || password_needs_rehash($storedPassword, PASSWORD_DEFAULT)) {
+                  $newPasswordHash = password_hash($password, PASSWORD_DEFAULT);
+                  $upgrade = $connection->prepare(
+                      'UPDATE users SET password_hash = ? WHERE user_id = ? AND password_hash = ?'
+                  );
+                  $upgrade->execute([$newPasswordHash, $user['user_id'], $storedPassword]);
+              }
+
+              session_regenerate_id(true);
+
+              $_SESSION['user_id'] = $user['user_id'];
+              $_SESSION['role'] = $user['role'];
+
+              if ($user['role'] === 'admin') {
+                  $destination = '../warden/dashboard.php';
+              } else {
+                  $returnRoomId = $roomId > 0
+                      ? $roomId
+                      : auth_read_room_id($connection, $user['registration_room_id'] ?? 0);
+                  $destination = auth_room_return_url($connection, $returnRoomId);
+              }
+              header('Location: ' . $destination);
+              exit;
           }
-
-          session_regenerate_id(true);
-
-          $_SESSION['user_id'] = $user['user_id'];
-          $_SESSION['role'] = $user['role'];
-
-          header('Location: ' . ($user['role'] === 'admin'
-              ? '../warden/dashboard.php'
-              : '../students/dashboard.php'));
-          exit;
       }
 
-      $error = 'Wrong username or password. Please try again.';
+      if ($error === '') {
+          $error = 'Wrong username or password. Please try again.';
+      }
   }
   ?>
 
@@ -82,6 +109,10 @@
               <div class="panel-content">
                   <h1 id="sign-in-title">Sign in</h1>
                   <form class="form" method="post" autocomplete="on">
+                      <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                      <?php if ($roomId > 0): ?>
+                          <input type="hidden" name="room_id" value="<?= (int) $roomId ?>">
+                      <?php endif; ?>
                       <?php if ($error): ?>
                           <p class="error" role="alert">
                               <?= htmlspecialchars($error) ?>
@@ -117,8 +148,10 @@
                               </svg>
                           </button>
                       </div>
+                      <a class="forgot-link" href="forgot_password.php<?= htmlspecialchars(auth_room_query($roomId), ENT_QUOTES, 'UTF-8') ?>">Forgot password?</a>
                       <button type="submit" class="btn">Sign in</button>
                   </form>
+                  <p class="auth-switch">Don't have an account? <a href="signup.php<?= htmlspecialchars(auth_room_query($roomId), ENT_QUOTES, 'UTF-8') ?>">Sign up</a></p>
                   <a class="home-link" href="../index.php">Back to home</a>
               </div>
           </section>

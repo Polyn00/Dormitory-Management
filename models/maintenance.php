@@ -1,5 +1,7 @@
 <?php
 require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/student.php';
+require_once __DIR__ . '/admin_notification.php';
 
 class MaintenanceRequest
 {
@@ -115,7 +117,8 @@ class MaintenanceRequest
         }
         $connection->beginTransaction();
         try {
-            $query = $connection->prepare('SELECT s.student_id, r.room_id,
+            Student::assertActiveResidentForUser($connection, $userId);
+            $query = $connection->prepare('SELECT s.student_id, s.student_name, r.room_id, r.room_number,
                 EXISTS(SELECT 1 FROM bookings b INNER JOIN rooms booked_room ON booked_room.room_id=b.room_id
                     WHERE b.student_id=s.student_id AND b.booking_status=\'Approved\'
                       AND COALESCE(b.check_in_date,b.booking_date)<=CURDATE()
@@ -138,6 +141,16 @@ class MaintenanceRequest
                 VALUES (:room_id, :student_id, :category, :title, :description, CURDATE(), \'Pending\')');
             $insert->execute(['room_id' => $matches[0]['room_id'], 'student_id' => $matches[0]['student_id'],
                 'category' => $category, 'title' => $title, 'description' => $description]);
+            $maintenanceId = (int) $connection->lastInsertId();
+            AdminNotification::recordForAdministrators(
+                $connection,
+                'Maintenance',
+                'New Maintenance Request',
+                $matches[0]['student_name'] . ' submitted request #' . $maintenanceId
+                    . ' for Room ' . $matches[0]['room_number'] . ': ' . $title,
+                $maintenanceId,
+                'maintenance-submitted:' . $maintenanceId
+            );
             $connection->commit();
         } catch (Throwable $exception) {
             if ($connection->inTransaction()) $connection->rollBack();
@@ -155,25 +168,52 @@ class MaintenanceRequest
 
         try {
             $existing = $connection->prepare(
-                'SELECT maintenance_id
+                'SELECT maintenance_id, student_id, maintenance_status
                  FROM maintenance
                  WHERE maintenance_id = :maintenance_id
                  FOR UPDATE'
             );
             $existing->execute(['maintenance_id' => $maintenanceId]);
-            if ($existing->fetchColumn() === false) {
+            $request = $existing->fetch();
+            if ($request === false) {
                 throw new DomainException('The maintenance request could not be found.');
             }
 
-            $update = $connection->prepare(
-                'UPDATE maintenance
-                 SET maintenance_status = :status
-                 WHERE maintenance_id = :maintenance_id'
-            );
-            $update->execute([
-                'status' => $status,
-                'maintenance_id' => $maintenanceId,
-            ]);
+            if ($request['maintenance_status'] !== $status) {
+                $update = $connection->prepare(
+                    'UPDATE maintenance
+                     SET maintenance_status = :status
+                     WHERE maintenance_id = :maintenance_id'
+                );
+                $update->execute([
+                    'status' => $status,
+                    'maintenance_id' => $maintenanceId,
+                ]);
+
+                if ($request['student_id'] !== null) {
+                    $recipient = $connection->prepare(
+                        'SELECT s.user_id
+                         FROM students AS s
+                         INNER JOIN users AS u ON u.user_id = s.user_id AND u.role = \'student\'
+                         WHERE s.student_id = :student_id
+                           AND (SELECT COUNT(*) FROM students AS linked WHERE linked.user_id = u.user_id) = 1'
+                    );
+                    $recipient->execute(['student_id' => $request['student_id']]);
+                    $userId = $recipient->fetchColumn();
+                    if ($userId !== false && $userId !== null) {
+                        Student::recordPortalNotification(
+                            $connection,
+                            (int) $userId,
+                            (int) $request['student_id'],
+                            'Maintenance',
+                            'Your maintenance request #' . $maintenanceId . ' status changed to ' . $status . '.',
+                            $maintenanceId,
+                            'Maintenance Request ' . $status,
+                            'maintenance:' . $maintenanceId . ':' . strtolower(str_replace(' ', '-', $status))
+                        );
+                    }
+                }
+            }
             $connection->commit();
         } catch (PDOException | DomainException $exception) {
             if ($connection->inTransaction()) {

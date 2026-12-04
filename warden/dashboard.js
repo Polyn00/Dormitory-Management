@@ -1,4 +1,20 @@
 
+function openDormEaseDialog(dialog) {
+    if (!(dialog instanceof HTMLDialogElement)) {
+        return;
+    }
+
+    document.querySelectorAll("dialog[open]").forEach(function (openDialog) {
+        if (openDialog !== dialog) {
+            openDialog.close();
+        }
+    });
+
+    if (!dialog.open) {
+        dialog.showModal();
+    }
+}
+
 function initializeMenu() {
     const hamburgerBtn = document.getElementById("hamburgerBtn");
     const slideMenu = document.getElementById("slideMenu");
@@ -179,9 +195,7 @@ function initializeRecordActions() {
     if (addPaymentDialog) {
         document.querySelectorAll("[data-payment-add-trigger]").forEach(function (button) {
             button.addEventListener("click", function () {
-                if (!addPaymentDialog.open) {
-                    addPaymentDialog.showModal();
-                }
+                openDormEaseDialog(addPaymentDialog);
             });
         });
     }
@@ -193,9 +207,7 @@ function initializeRecordActions() {
                 return;
             }
             trigger.addEventListener("click", function () {
-                if (!dialog.open) {
-                    dialog.showModal();
-                }
+                openDormEaseDialog(dialog);
             });
         });
 
@@ -232,8 +244,8 @@ function initializeRecordActions() {
             });
         });
 
-        if (!dialog.hasAttribute("data-open-on-load") || dialog.dataset.openOnLoad === "true") {
-            dialog.showModal();
+        if (dialog.dataset.openOnLoad === "true") {
+            openDormEaseDialog(dialog);
         }
     });
 }
@@ -341,6 +353,42 @@ function initializeSettingsConfirmations() {
             if (!window.confirm("Save these Settings changes?")) {
                 event.preventDefault();
             }
+        });
+    });
+}
+
+function initializeSettingsPasswordDialog() {
+    const dialog = document.getElementById("admin-password-dialog");
+    if (!dialog) {
+        return;
+    }
+
+    dialog.querySelectorAll("[data-password-toggle]").forEach(function (button) {
+        button.addEventListener("click", function () {
+            const input = document.getElementById(button.dataset.passwordToggle);
+            if (!(input instanceof HTMLInputElement)) {
+                return;
+            }
+
+            const reveal = input.type === "password";
+            input.type = reveal ? "text" : "password";
+            button.textContent = reveal ? "Hide" : "Show";
+            button.setAttribute("aria-pressed", String(reveal));
+        });
+    });
+
+    dialog.addEventListener("close", function () {
+        const form = dialog.querySelector("form");
+        if (form) {
+            form.reset();
+        }
+        dialog.querySelectorAll("[data-password-toggle]").forEach(function (button) {
+            const input = document.getElementById(button.dataset.passwordToggle);
+            if (input instanceof HTMLInputElement) {
+                input.type = "password";
+            }
+            button.textContent = "Show";
+            button.setAttribute("aria-pressed", "false");
         });
     });
 }
@@ -724,6 +772,7 @@ function initialize() {
     initializeBookingOccupancyRent();
     initializeStudentOccupancyRent();
     initializeSettingsConfirmations();
+    initializeSettingsPasswordDialog();
     initializeSettingsTabs();
     initializeStudentRecordTabs();
     initializeStudentAgreementPreviews();

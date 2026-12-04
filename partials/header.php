@@ -20,6 +20,10 @@ if (!isset($menuItems)) {
 $navigationLabel = $navigationLabel ?? 'Administrator navigation';
 $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
 $isStudentPortal = $userBadgeLabel === 'STUDENT';
+$isAdminPortal = !$isStudentPortal;
+if ($isAdminPortal && (empty($_SESSION['admin_portal_csrf']) || !is_string($_SESSION['admin_portal_csrf']))) {
+    $_SESSION['admin_portal_csrf'] = bin2hex(random_bytes(32));
+}
 ?>
 
 <!DOCTYPE html>
@@ -66,6 +70,52 @@ $isStudentPortal = $userBadgeLabel === 'STUDENT';
                 <span class="admin-label"><?= htmlspecialchars($userBadgeLabel, ENT_QUOTES, 'UTF-8') ?></span>
             </div>
         </div>
+        <?php if ($isStudentPortal): ?>
+            <div class="student-topbar-actions">
+                <div class="student-notification-center" data-notification-center data-api-url="/dormitorysystem/students/notifications_api.php" data-csrf-token="<?= htmlspecialchars($portalCsrf ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                    <button class="student-notification-trigger" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="student-notification-popover" data-notification-toggle>
+                        <?= icon('bell', 20) ?>
+                        <span class="student-notification-count" data-notification-count hidden></span>
+                    </button>
+                    <section class="student-notification-popover" id="student-notification-popover" aria-label="Notifications" hidden>
+                        <header class="student-notification-popover-heading">
+                            <h2>Notifications</h2>
+                            <button class="student-notification-mark-all" type="button" data-notification-mark-all>Mark all as read</button>
+                        </header>
+                        <div class="student-notification-tabs" role="tablist" aria-label="Notification filter">
+                            <button type="button" role="tab" aria-selected="true" data-notification-filter="all">All</button>
+                            <button type="button" role="tab" aria-selected="false" data-notification-filter="unread">Unread</button>
+                        </div>
+                        <div class="student-notification-items" data-notification-items aria-live="polite">
+                            <p class="student-notification-empty">Loading notifications…</p>
+                        </div>
+                        <a class="student-notification-history-link" href="/dormitorysystem/students/notifications.php">View All Notifications</a>
+                    </section>
+                </div>
+            </div>
+        <?php elseif ($isAdminPortal): ?>
+            <div class="student-topbar-actions">
+                <div class="student-notification-center" data-notification-center data-api-url="/dormitorysystem/warden/notifications_api.php" data-csrf-token="<?= htmlspecialchars($_SESSION['admin_portal_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                    <button class="student-notification-trigger" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="admin-notification-popover" data-notification-toggle>
+                        <?= icon('bell', 20) ?>
+                        <span class="student-notification-count" data-notification-count hidden></span>
+                    </button>
+                    <section class="student-notification-popover" id="admin-notification-popover" aria-label="Notifications" hidden>
+                        <header class="student-notification-popover-heading">
+                            <h2>Notifications</h2>
+                            <button class="student-notification-mark-all" type="button" data-notification-mark-all>Mark all as read</button>
+                        </header>
+                        <div class="student-notification-tabs" role="tablist" aria-label="Notification filter">
+                            <button type="button" role="tab" aria-selected="true" data-notification-filter="all">All</button>
+                            <button type="button" role="tab" aria-selected="false" data-notification-filter="unread">Unread</button>
+                        </div>
+                        <div class="student-notification-items" data-notification-items aria-live="polite">
+                            <p class="student-notification-empty">Loading notifications…</p>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        <?php endif; ?>
     </header>
 
     <div class="workspace-shell<?= $isStudentPortal ? ' student-workspace-shell' : '' ?>">
@@ -108,5 +158,7 @@ $isStudentPortal = $userBadgeLabel === 'STUDENT';
     <main class="main-content<?= $isStudentPortal ? ' student-main-content' : '' ?>">
         <div class="page-heading">
             <h1><?= htmlspecialchars($pageTitle) ?></h1>
-            <p><?= htmlspecialchars($pageSubtitle) ?></p>
+            <?php if (trim((string) $pageSubtitle) !== ''): ?>
+                <p><?= htmlspecialchars($pageSubtitle) ?></p>
+            <?php endif; ?>
         </div>
