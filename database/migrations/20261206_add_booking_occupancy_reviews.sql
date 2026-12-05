@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS booking_occupancy_reviews (
+    review_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    booking_id INT NOT NULL,
+    changed_by INT NOT NULL,
+    original_occupancy VARCHAR(20) NULL,
+    original_room_rent DECIMAL(10,2) NULL,
+    original_student_rent DECIMAL(10,2) NULL,
+    revised_occupancy VARCHAR(20) NOT NULL,
+    revised_room_rent DECIMAL(10,2) NOT NULL,
+    revised_student_rent DECIMAL(10,2) NOT NULL,
+    assigned_room_number VARCHAR(30) NULL,
+    requested_room_id INT NOT NULL,
+    scheduled_move_in DATE NOT NULL,
+    correction_reason VARCHAR(500) NOT NULL,
+    discussed_with_student TINYINT(1) NOT NULL,
+    reviewed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    actual_move_in DATE NULL,
+    confirmed_by INT NULL,
+    confirmed_at DATETIME NULL,
+    INDEX booking_review_lookup (booking_id, review_id),
+    FOREIGN KEY (booking_id) REFERENCES bookings (booking_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

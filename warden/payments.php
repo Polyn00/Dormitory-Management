@@ -18,6 +18,7 @@ $students = Payment::getStudents($connection);
 $studentIds = array_map('strval', array_column($students, 'student_id'));
 $roomNumbers = Payment::getRoomNumbers($connection);
 $orphanPayments = Payment::getOrphanPayments($connection);
+$unassignedPayments = Payment::getUnassignedPayments($connection);
 $currentDate = Payment::currentDate($connection);
 $currentBillingMonth = Payment::currentBillingMonth($connection);
 $errors = [];
@@ -32,22 +33,7 @@ $parseId = static function ($value): int {
 $readString = static function (array $source, string $key): string {
     return isset($source[$key]) && is_string($source[$key]) ? trim($source[$key]) : '';
 };
-$parseDate = static function (string $value): ?string {
-    if ($value === '') {
-        return null;
-    }
-
-    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
-    $dateErrors = DateTimeImmutable::getLastErrors();
-    if ($date === false
-        || ($dateErrors !== false
-            && ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0))
-        || $date->format('Y-m-d') !== $value) {
-        return null;
-    }
-
-    return $value;
-};
+$parseDate = [DormDate::class, 'parse'];
 $paymentId = 0;
 $selectedPayment = null;
 
@@ -68,6 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && $readString($_GET, 'action') === 'mo
         echo json_encode(['error' => 'The selected student could not be found.']);
         exit;
     }
+    $monthlySummary['billing_issue'] = Payment::getBillingEligibilityIssue($connection, $studentId, $billingMonthInput);
 
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
@@ -117,6 +104,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!in_array($paymentMethodInput, Payment::methods(), true)) {
                 $errors[] = 'Select Cash or GCash as the payment method.';
             }
+            if ($readString($_POST, 'confirm_received') !== 'yes') {
+                $errors[] = 'Confirm that you received the walk-in payment.';
+            }
             if ($errors === []) {
                 try {
                     Payment::createWalkIn($connection, (int) $_SESSION['user_id'], $studentId, [
@@ -124,6 +114,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'payment_date' => $paymentDate,
                         'billing_month' => $billingMonthInput,
                         'payment_method' => $paymentMethodInput,
+                        'reference_number' => $readString($_POST, 'reference_number'),
                     ]);
                 } catch (DomainException $exception) {
                     $errors[] = $exception->getMessage();
@@ -136,7 +127,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $_SESSION['payment_flash'] = $errors === []
             ? [
                 'type' => 'success',
-                'message' => 'Walk-in payment recorded as Pending. Verify receipt before marking it as Paid.',
+                'message' => $paymentMethodInput === 'Cash'
+                    ? 'Cash payment recorded and applied to the student’s balance.'
+                    : 'Walk-in GCash payment recorded as Pending. Verify the transaction before marking it as Paid.',
             ]
             : [
                 'type' => 'error',
@@ -177,6 +170,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'type' => 'error',
                 'message' => implode(' ', $errors),
             ];
+        }
+        header('Location: payments.php', true, 303);
+        exit;
+    }
+
+    if ($postAction === 'reconcile-billing-month') {
+        $paymentId = $parseId($_POST['payment_id'] ?? 0);
+        $billingMonth = $readString($_POST, 'billing_month');
+        if ($paymentId < 1 || Payment::normalizeBillingMonth($billingMonth) === null) $errors[] = 'Choose a valid payment and billing month.';
+        if ($readString($_POST, 'confirm_reconciliation') !== 'yes') $errors[] = 'Confirm that source records support this billing month.';
+        if ($errors === []) {
+            try {
+                Payment::reconcileBillingMonth($connection, $paymentId, $billingMonth, (int) $_SESSION['user_id']);
+                $_SESSION['payment_flash'] = ['type' => 'success', 'message' => 'Payment billing month assigned. Its amount and status were preserved.'];
+            } catch (DomainException $exception) {
+                $_SESSION['payment_flash'] = ['type' => 'error', 'message' => $exception->getMessage()];
+            } catch (PDOException $exception) {
+                error_log('Payment reconciliation database error: ' . $exception->getMessage());
+                $_SESSION['payment_flash'] = ['type' => 'error', 'message' => 'The payment could not be reconciled because of a database error.'];
+            }
+        } else {
+            $_SESSION['payment_flash'] = ['type' => 'error', 'message' => implode(' ', $errors)];
         }
         header('Location: payments.php', true, 303);
         exit;
@@ -275,6 +290,7 @@ if (!in_array($statusFilter, Payment::statuses(), true)) {
 $paymentDateInput = $readString($_GET, 'payment_date');
 $paymentDateFilter = $parseDate($paymentDateInput);
 if ($paymentDateFilter === null) {
+    if ($paymentDateInput !== '') $errors[] = 'Enter a valid payment date to filter the records.';
     $paymentDateInput = '';
 }
 $roomFilter = $readString($_GET, 'room_number');
@@ -293,6 +309,13 @@ $payments = Payment::getPayments($connection, [
 $pageTitle = 'Payment Management';
 $pageSubtitle = 'Monitor student payments, manage outstanding balances, and maintain payment records.';
 $activePage = 'payments';
+$renderPageHeadingAction = static function () use ($students): void {
+    ?>
+    <button class="room-button room-button-primary" type="button" <?= $students !== [] ? 'data-payment-add-trigger' : 'disabled' ?>>
+        <?= icon('add') ?><span>Record Walk-in Payment</span>
+    </button>
+    <?php
+};
 
 include __DIR__ . '/../partials/header.php';
 ?>
@@ -320,18 +343,6 @@ include __DIR__ . '/../partials/header.php';
         <div class="room-notice" role="status">No students available. Register students first.</div>
     <?php endif; ?>
 
-    <div class="rooms-toolbar">
-        <?php if ($students !== []): ?>
-            <button class="room-button room-button-primary" type="button" data-payment-add-trigger>
-                <?= icon('add') ?><span>Record Walk-in Payment</span>
-            </button>
-        <?php else: ?>
-            <button class="room-button room-button-primary" type="button" disabled>
-                <?= icon('add') ?><span>Record Walk-in Payment</span>
-            </button>
-        <?php endif; ?>
-    </div>
-
     <section class="area-cards">
         <div class="cards payment-stats">
             <article class="card sky">
@@ -356,7 +367,7 @@ include __DIR__ . '/../partials/header.php';
             </article>
             <article class="card mint">
                 <div class="card-icon"><?= icon('payments') ?></div>
-                <div class="card-info"><p>Total Collected</p><h2>₱<?= number_format((float) $paymentStats['total_collected'], 2) ?></h2></div>
+                <div class="card-info"><p>Total Collected</p><h2 class="payment-total-amount">₱<?= number_format((float) $paymentStats['total_collected'], 2) ?></h2></div>
             </article>
         </div>
     </section>
@@ -384,12 +395,13 @@ include __DIR__ . '/../partials/header.php';
                         <th>Monthly Rent</th>
                         <th>Total Paid</th>
                         <th>Remaining Balance</th>
+                        <th>Due Date</th>
                         <th>Payment Status</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php if ($monthlySummaries === []): ?>
-                        <tr><td class="empty" colspan="6">No student records are available.</td></tr>
+                        <tr><td class="empty" colspan="7">No student records are available.</td></tr>
                     <?php else: ?>
                         <?php foreach ($monthlySummaries as $summary): ?>
                             <?php
@@ -397,14 +409,18 @@ include __DIR__ . '/../partials/header.php';
                                 ? 'paid'
                                 : ($summary['payment_status'] === 'Partially Paid'
                                     ? 'pending'
-                                    : ($summary['payment_status'] === 'Unpaid' ? 'overdue' : ''));
+                                    : ($summary['is_overdue'] ? 'overdue' : ''));
                             ?>
                             <tr>
-                                <td><strong><?= htmlspecialchars($summary['student_name'], ENT_QUOTES, 'UTF-8') ?></strong><small class="payment-subtext">Student #<?= (int) $summary['student_id'] ?></small></td>
+                                <td><strong><?= htmlspecialchars($summary['student_name'], ENT_QUOTES, 'UTF-8') ?></strong><small class="payment-subtext">Student #<?= (int) $summary['student_id'] ?></small><small class="payment-subtext"><?= htmlspecialchars($summary['occupancy_type'] ?? 'Occupancy needs review', ENT_QUOTES, 'UTF-8') ?></small></td>
                                 <td><?= htmlspecialchars($summary['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= $summary['monthly_rent'] === null ? '—' : '₱' . number_format((float) $summary['monthly_rent'], 2) ?></td>
+                                <td>
+                                    <?= $summary['monthly_rent'] === null ? '—' : '₱' . number_format((float) $summary['monthly_rent'], 2) ?>
+                                    <?php if ($summary['is_prorated']): ?><small class="payment-subtext">Prorated first-month rent</small><?php endif; ?>
+                                </td>
                                 <td>₱<?= number_format((float) $summary['total_paid'], 2) ?></td>
                                 <td><?= $summary['remaining_balance'] === null ? '—' : '₱' . number_format((float) $summary['remaining_balance'], 2) ?></td>
+                                <td><?= $summary['billing_due_date'] === null ? '—' : (new DateTimeImmutable($summary['billing_due_date']))->format('M j, Y') ?></td>
                                 <td><span class="payment-status <?= $monthlyStatusClass ?>"><?= htmlspecialchars($summary['payment_status'], ENT_QUOTES, 'UTF-8') ?></span></td>
                             </tr>
                         <?php endforeach; ?>
@@ -415,7 +431,7 @@ include __DIR__ . '/../partials/header.php';
     </section>
 
     <div class="room-notice payment-record-note">
-        Student submissions and walk-in payments remain Pending until an administrator verifies them. Historical payments without submission metadata are preserved as view-only records.
+        Record cash after receiving it in person. GCash submissions remain Pending until an administrator verifies the transfer. Use reconciliation to assign billing months to historical payments.
     </div>
 
     <dialog class="record-dialog" id="payment-add-dialog" data-open-on-load="false" aria-labelledby="payment-add-title">
@@ -423,7 +439,7 @@ include __DIR__ . '/../partials/header.php';
             <div class="panel-head">
                 <div>
                     <h2 id="payment-add-title">Record Walk-in Payment</h2>
-                    <p>For payments received directly by the administrator. The record remains Pending until verified.</p>
+                    <p>Cash is applied to the balance when recorded. Walk-in GCash stays Pending until verified.</p>
                 </div>
                 <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button>
             </div>
@@ -446,6 +462,10 @@ include __DIR__ . '/../partials/header.php';
                             <?php endforeach; ?>
                         </select>
                     </label>
+                    <label class="room-field" for="payment-reference-number" id="payment-reference-field" hidden>
+                        <span>GCash Reference Number</span>
+                        <input id="payment-reference-number" name="reference_number" type="text" minlength="6" maxlength="100" autocomplete="off">
+                    </label>
                     <label class="room-field" for="payment-billing-month">
                         <span>Billing Month</span>
                         <input id="payment-billing-month" name="billing_month" type="month" value="<?= htmlspecialchars($currentBillingMonth, ENT_QUOTES, 'UTF-8') ?>" required>
@@ -456,7 +476,7 @@ include __DIR__ . '/../partials/header.php';
                     </label>
                     <label class="room-field" for="payment-date">
                         <span>Payment Date</span>
-                        <input id="payment-date" name="payment_date" type="date" max="<?= htmlspecialchars($currentDate, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($currentDate, ENT_QUOTES, 'UTF-8') ?>" required>
+                        <input id="payment-date" name="payment_date" type="date" data-relative-max="0" max="<?= htmlspecialchars($currentDate, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($currentDate, ENT_QUOTES, 'UTF-8') ?>" required>
                     </label>
                     <label class="room-field" for="payment-method">
                         <span>Payment Method</span>
@@ -470,7 +490,10 @@ include __DIR__ . '/../partials/header.php';
                     </label>
                 </div>
                 <p class="room-muted" id="payment-monthly-balance" aria-live="polite"></p>
-                <p class="room-muted">The status is set to Pending and must be verified. GCash is recorded locally; DormEase does not connect to GCash or require internet access.</p>
+                <label class="payment-confirm-check">
+                    <input type="checkbox" name="confirm_received" value="yes" required>
+                    <span>I confirm that I received this walk-in payment.</span>
+                </label>
                 <div class="room-form-actions">
                     <button class="room-button room-button-primary" type="submit" <?= $students === [] ? 'disabled' : '' ?>>
                         <?= icon('add') ?><span>Record Walk-in Payment</span>
@@ -481,7 +504,7 @@ include __DIR__ . '/../partials/header.php';
     </dialog>
 
     <?php if ($panelAction === 'view'): ?>
-            <dialog class="record-dialog" aria-labelledby="payment-view-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="payment-view-title">
                 <section class="panel room-context-panel payment-dialog-panel">
                     <div class="panel-head">
                         <div>
@@ -496,10 +519,17 @@ include __DIR__ . '/../partials/header.php';
                         <div><dt>Contact Number</dt><dd><?= htmlspecialchars($selectedPayment['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Room</dt><dd><?= htmlspecialchars($selectedPayment['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Billing Month</dt><dd><?= $selectedPayment['billing_month'] === null ? 'Unassigned' : htmlspecialchars(substr($selectedPayment['billing_month'], 0, 7), ENT_QUOTES, 'UTF-8') ?></dd></div>
-                        <div><dt>Monthly Rent</dt><dd><?= $selectedPayment['monthly_rent'] === null ? '—' : '₱' . number_format((float) $selectedPayment['monthly_rent'], 2) ?></dd></div>
+                        <?php if ($selectedPayment['billing_month_reconciled_at'] !== null): ?>
+                            <div><dt>Billing Month Reconciled</dt><dd><?= htmlspecialchars($selectedPayment['billing_month_reconciled_at'], ENT_QUOTES, 'UTF-8') ?><?= $selectedPayment['billing_month_reconciled_by_username'] ? ' by ' . htmlspecialchars($selectedPayment['billing_month_reconciled_by_username'], ENT_QUOTES, 'UTF-8') : '' ?></dd></div>
+                        <?php endif; ?>
+                        <div><dt><?= $selectedPayment['is_prorated'] ? 'Prorated First-Month Rent' : 'Monthly Rent' ?></dt><dd><?= $selectedPayment['monthly_rent'] === null ? '—' : '₱' . number_format((float) $selectedPayment['monthly_rent'], 2) ?></dd></div>
                         <div><dt>Amount</dt><dd>₱<?= number_format((float) $selectedPayment['amount'], 2) ?></dd></div>
                         <div><dt>Payment Date</dt><dd><?= htmlspecialchars($selectedPayment['payment_date'], ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Payment Method</dt><dd><?= htmlspecialchars($selectedPayment['payment_method'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Reference Number</dt><dd><?= htmlspecialchars($selectedPayment['reference_number'] ?? 'Not provided', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <?php if ($selectedPayment['has_receipt']): ?>
+                            <div><dt>Proof of Payment</dt><dd><a class="room-button room-button-secondary" href="../students/payment_image.php?kind=receipt&amp;id=<?= (int) $selectedPayment['payment_id'] ?>" target="_blank" rel="noopener">View Receipt</a></dd></div>
+                        <?php endif; ?>
                         <div><dt>Source</dt><dd><?= htmlspecialchars($selectedPayment['payment_source'] ?? 'Historical / unknown', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Submitted</dt><dd><?= htmlspecialchars($selectedPayment['submitted_at'] ?? 'Unknown (historical record)', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Status</dt><dd><span class="payment-status <?= strtolower(htmlspecialchars($selectedPayment['payment_status'], ENT_QUOTES, 'UTF-8')) ?>"><?= htmlspecialchars($selectedPayment['payment_status'], ENT_QUOTES, 'UTF-8') ?></span></dd></div>
@@ -515,7 +545,7 @@ include __DIR__ . '/../partials/header.php';
                 </section>
             </dialog>
         <?php elseif ($panelAction === 'verify'): ?>
-            <dialog class="record-dialog" aria-labelledby="payment-confirm-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="payment-confirm-title">
                 <section class="panel room-context-panel payment-dialog-panel payment-confirm-panel">
                     <div class="panel-head">
                         <div>
@@ -524,7 +554,10 @@ include __DIR__ . '/../partials/header.php';
                         </div>
                         <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button>
                     </div>
-                    <p>Confirm the payment details outside DormEase. Verification records this admin and timestamp; submitted amount, date, and method will not be changed.</p>
+                    <p>Check the payment details against the actual transaction before approving.</p>
+                    <?php if ($selectedPayment['has_receipt']): ?>
+                        <p><a class="room-button room-button-secondary" href="../students/payment_image.php?kind=receipt&amp;id=<?= (int) $selectedPayment['payment_id'] ?>" target="_blank" rel="noopener">View Receipt</a></p>
+                    <?php endif; ?>
                     <form method="post" action="payments.php" class="room-form">
                         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                         <input type="hidden" name="action" value="verify">
@@ -541,7 +574,7 @@ include __DIR__ . '/../partials/header.php';
                 </section>
             </dialog>
         <?php elseif ($panelAction === 'reject'): ?>
-            <dialog class="record-dialog" aria-labelledby="payment-reject-title">
+            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="payment-reject-title">
                 <section class="panel room-context-panel payment-dialog-panel">
                     <div class="panel-head">
                         <div>
@@ -690,6 +723,59 @@ include __DIR__ . '/../partials/header.php';
             <a href="#" class="danger" role="menuitem" data-record-action="reject"><?= icon('reject', 16) ?><span>Reject Payment</span></a>
         </div>
     </section>
+
+    <?php if ($unassignedPayments !== []): ?>
+        <details class="panel room-list-panel admin-review-accordion payment-reconciliation-panel" data-review-table>
+            <summary class="admin-review-summary">
+                <span><strong>Legacy Payments Needing Review</strong><small>Reconcile historical billing months without changing payment amounts or statuses.</small></span>
+                <span class="admin-review-count"><?= number_format(count($unassignedPayments)) ?> unresolved</span>
+                <?php include __DIR__ . '/../partials/admin-review-toggle.php'; ?>
+            </summary>
+            <div class="admin-review-content">
+                <div class="admin-review-controls payment-legacy-review-controls">
+                    <label class="room-field">
+                        <span>Search legacy payments</span>
+                        <input type="search" data-review-search placeholder="Payment ID, student, date, method">
+                    </label>
+                    <div class="admin-review-pagination" aria-label="Legacy payment pagination">
+                        <button class="room-button room-button-secondary" type="button" data-review-prev>Previous</button>
+                        <span data-review-page>Page 1</span>
+                        <button class="room-button room-button-secondary" type="button" data-review-next>Next</button>
+                    </div>
+                </div>
+                <div class="table-container">
+                    <table class="room-table admin-compact-table">
+                        <thead><tr><th>Payment</th><th>Student record</th><th>Date / method</th><th>Source</th><th>Amount / status</th><th>Reconciliation</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($unassignedPayments as $legacyPayment): ?>
+                            <tr>
+                                <td>#<?= (int) $legacyPayment['payment_id'] ?></td>
+                                <td><?= htmlspecialchars($legacyPayment['student_name'] ?? ('Missing student #' . (int) $legacyPayment['student_id']), ENT_QUOTES, 'UTF-8') ?> · #<?= (int) $legacyPayment['student_id'] ?></td>
+                                <td><?= htmlspecialchars($legacyPayment['payment_date'], ENT_QUOTES, 'UTF-8') ?> · <?= htmlspecialchars($legacyPayment['payment_method'] ?? 'Unknown method', ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($legacyPayment['payment_source'] ?? 'Historical / unknown', ENT_QUOTES, 'UTF-8') ?></td>
+                                <td>₱<?= number_format((float) $legacyPayment['amount'], 2) ?> · <?= htmlspecialchars($legacyPayment['payment_status'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td>
+                                    <?php if ($legacyPayment['student_name'] !== null && $legacyPayment['occupancy_type'] !== null && $legacyPayment['agreed_monthly_rent'] !== null): ?>
+                                        <form method="post" class="payment-reconcile-form">
+                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="action" value="reconcile-billing-month">
+                                            <input type="hidden" name="payment_id" value="<?= (int) $legacyPayment['payment_id'] ?>">
+                                            <label><span class="sr-only">Verified billing month for payment #<?= (int) $legacyPayment['payment_id'] ?></span><input type="month" name="billing_month" value="<?= htmlspecialchars($currentBillingMonth, ENT_QUOTES, 'UTF-8') ?>" required></label>
+                                            <label class="payment-reconcile-confirm"><input type="checkbox" name="confirm_reconciliation" value="yes" required><span>Source confirms month</span></label>
+                                            <button type="submit" class="room-button room-button-secondary">Assign month</button>
+                                        </form>
+                                    <?php else: ?>
+                                        <span class="payment-subtext">Needs student link and confirmed rental agreement before a bill can be associated.</span>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </details>
+    <?php endif; ?>
 </div>
 
 <?php include __DIR__ . '/../partials/footer.php'; ?>

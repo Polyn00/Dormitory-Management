@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../partials/session.php';
 require_once __DIR__ . '/../models/database.php';
 require_once __DIR__ . '/../models/room.php';
+require_once __DIR__ . '/../models/room_photo.php';
 require_once __DIR__ . '/../partials/icons.php';
 
 require_login('admin');
@@ -38,9 +39,11 @@ $parseRoomId = static function ($value): int {
 };
 $formRoom = [
     'room_number' => '',
-    'capacity' => '',
+    'capacity' => '2',
     'monthly_rent' => '',
     'status' => 'Available',
+    'description' => '',
+    'amenities' => '',
 ];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -56,21 +59,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             && (!is_string($_POST['add_token'] ?? null) || !hash_equals($addToken, $_POST['add_token']))) {
             $errors[] = 'This Add Room form was already used or has expired. Review the refreshed form before submitting.';
         }
-        $capacityInput = isset($_POST['capacity']) && is_string($_POST['capacity'])
-            ? trim($_POST['capacity'])
-            : '';
+        $capacityInput = is_string($_POST['capacity'] ?? null) ? $_POST['capacity'] : '';
         $rentInput = isset($_POST['monthly_rent']) && is_string($_POST['monthly_rent'])
             ? trim($_POST['monthly_rent'])
             : '';
         $statusInput = isset($_POST['status']) && is_string($_POST['status'])
             ? $_POST['status']
             : '';
+        $descriptionInput = isset($_POST['description']) && is_string($_POST['description'])
+            ? trim($_POST['description'])
+            : '';
+        $amenitiesInput = isset($_POST['amenities']) && is_string($_POST['amenities'])
+            ? trim($_POST['amenities'])
+            : '';
         $roomId = $parseRoomId($_POST['room_id'] ?? 0);
+        if ($panelAction === 'edit' && $roomId > 0) {
+            $capacityQuery = $connection->prepare('SELECT capacity FROM rooms WHERE room_id = :room_id');
+            $capacityQuery->execute(['room_id' => $roomId]);
+            $storedCapacity = $capacityQuery->fetchColumn();
+            if ($storedCapacity === false) {
+                $errors[] = 'The room to edit could not be identified.';
+            } else {
+                $capacityInput = (string) $storedCapacity;
+            }
+        }
         $formRoom = [
             'room_number' => $roomNumber,
             'capacity' => $capacityInput,
             'monthly_rent' => $rentInput,
             'status' => $statusInput,
+            'description' => $descriptionInput,
+            'amenities' => $amenitiesInput,
         ];
 
         if ($roomNumber === '') {
@@ -81,9 +100,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Room number cannot contain control characters.';
         }
 
-        if ($capacityInput === '' || !ctype_digit($capacityInput)
-            || (int) $capacityInput < 1 || (int) $capacityInput > 2147483647) {
-            $errors[] = 'Capacity must be a positive whole number.';
+        if (!in_array(filter_var($capacityInput, FILTER_VALIDATE_INT), Room::SUPPORTED_CAPACITIES, true)) {
+            $errors[] = $panelAction === 'add' ? 'Choose one or two bed spaces for the new room.'
+                : 'The stored room capacity is outside the supported range and must be reviewed.';
         }
 
         if (!preg_match('/^\d{1,8}(?:\.\d{1,2})?$/D', $rentInput)) {
@@ -92,6 +111,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if (!in_array($statusInput, ['Available', 'Maintenance'], true)) {
             $errors[] = 'Select a valid room status.';
+        }
+
+        foreach (['description' => 1500, 'amenities' => 2500] as $field => $maxLength) {
+            $length = preg_match_all('/./us', $formRoom[$field]);
+            if ($length === false || $length > $maxLength
+                || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $formRoom[$field]) === 1) {
+                $errors[] = ucfirst($field) . ' must be at most ' . number_format($maxLength)
+                    . ' characters and contain no prohibited control characters.';
+            }
         }
 
         if ($panelAction === 'edit' && $roomId < 1) {
@@ -104,18 +132,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'capacity' => (int) $capacityInput,
                 'monthly_rent' => number_format((float) $rentInput, 2, '.', ''),
                 'status' => $statusInput,
+                'description' => $descriptionInput,
+                'amenities' => $amenitiesInput,
             ];
 
             try {
                 if ($panelAction === 'add') {
-                    $createdRoomNumber = Room::createWithNextRoomNumber($connection, $roomData);
+                    Room::create($connection, $roomData);
+                    $createdRoomNumber = $roomNumber;
                     unset($_SESSION['room_add_token']);
                     $_SESSION['room_flash'] = [
                         'type' => 'success',
                         'message' => 'Room ' . $createdRoomNumber . ' added successfully.',
                     ];
                 } else {
-                    Room::update($connection, $roomId, $roomData);
+                    $photoUpload = $_FILES['room_photos'] ?? [];
+                    if (!is_array($photoUpload)) {
+                        throw new DomainException('The selected room photo upload could not be verified.');
+                    }
+                    RoomPhoto::manage(
+                        $connection,
+                        $roomId,
+                        $roomData,
+                        $photoUpload,
+                        $_POST['remove_photo_ids'] ?? [],
+                        $_POST['cover_photo_id'] ?? null,
+                        $_POST['cover_upload_index'] ?? null,
+                        $_POST['replace_photo_ids'] ?? []
+                    );
                     $_SESSION['room_flash'] = ['type' => 'success', 'message' => 'Room updated successfully.'];
                 }
 
@@ -130,6 +174,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     error_log('Room management database error: ' . $exception->getMessage());
                     $errors[] = 'The room could not be saved because of a database error.';
                 }
+            } catch (RuntimeException $exception) {
+                error_log('Room photo storage error: ' . $exception->getMessage());
+                $errors[] = 'The room and photos could not be saved. Please try again.';
             }
         }
     } elseif ($panelAction === 'delete') {
@@ -162,19 +209,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-if ($panelAction === 'add') {
-    try {
-        $formRoom['room_number'] = Room::getNextRoomNumber($connection);
-    } catch (DomainException $exception) {
-        $formRoom['room_number'] = '';
-        $errors[] = $exception->getMessage();
-    } catch (PDOException $exception) {
-        $formRoom['room_number'] = '';
-        error_log('Room number generation database error: ' . $exception->getMessage());
-        $errors[] = 'A room number could not be generated because of a database error.';
-    }
-}
-
 if ($panelAction === 'edit' || $panelAction === 'view' || $panelAction === 'delete') {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
         $roomId = $parseRoomId($_GET['id'] ?? 0);
@@ -193,12 +227,18 @@ if ($panelAction === 'edit' || $panelAction === 'view' || $panelAction === 'dele
             'capacity' => (string) $selectedRoom['capacity'],
             'monthly_rent' => (string) $selectedRoom['monthly_rent'],
             'status' => $selectedRoom['stored_status'] === 'Maintenance' ? 'Maintenance' : 'Available',
+            'description' => (string) ($selectedRoom['description'] ?? ''),
+            'amenities' => (string) ($selectedRoom['amenities'] ?? ''),
         ];
     } elseif ($panelAction === 'view' || $panelAction === 'delete') {
         $occupants = Room::getOccupants($connection, $selectedRoom['room_number']);
         $references = Room::getReferenceCounts($connection, $roomId);
     }
 }
+
+$roomPhotosForForm = $panelAction === 'edit' && $selectedRoom !== null
+    ? RoomPhoto::getForRoom($connection, (int) $selectedRoom['room_id'])
+    : [];
 
 $search = isset($_GET['search']) && is_string($_GET['search'])
     ? trim($_GET['search'])
@@ -212,6 +252,15 @@ if (!in_array($statusFilter, Room::statuses(), true)) {
 
 $roomStats = Room::getStats($connection);
 $rooms = Room::getRooms($connection, $search, $statusFilter);
+$capacityLabel = static fn(int $capacity): string => $capacity === 1 ? '1 bed space' : $capacity . ' bed spaces';
+$supportedOccupancy = static fn(int $capacity): string => $capacity === 1 ? 'Single Occupancy' : 'Single or Shared Occupancy';
+$currentArrangement = static fn(string $type): ?string => match ($type) {
+    'Private Room' => 'Private agreement',
+    'Shared Room' => 'Shared agreement',
+    'Legacy review' => 'Legacy arrangement under review',
+    'Conflict' => 'Conflicting arrangements',
+    default => null,
+};
 $pageTitle = 'Room Management';
 $pageSubtitle = 'Manage dormitory rooms, bed capacity, and room availability.';
 $activePage = 'rooms';
@@ -220,11 +269,6 @@ include __DIR__ . '/../partials/header.php';
 ?>
 
 <div class="rooms-page">
-    <div class="rooms-toolbar">
-        <a class="room-button room-button-primary" href="rooms.php?action=add">
-        </a>
-    </div>
-
     <?php if (is_array($flash)): ?>
         <div class="room-notice <?= $flash['type'] === 'success' ? 'success' : 'error' ?>" role="status">
             <?= htmlspecialchars($flash['message'], ENT_QUOTES, 'UTF-8') ?>
@@ -243,24 +287,39 @@ include __DIR__ . '/../partials/header.php';
         <?php
         $roomStatCards = [
             ['label' => 'Total Rooms', 'value' => $roomStats['total_rooms'], 'icon' => 'rooms', 'tone' => 'sky'],
-            ['label' => 'Total Beds', 'value' => $roomStats['total_beds'], 'icon' => 'beds', 'tone' => 'lime'],
-            ['label' => 'Occupied Beds', 'value' => $roomStats['occupied_beds'], 'icon' => 'students', 'tone' => 'lavender'],
-            ['label' => 'Vacant Beds', 'value' => $roomStats['vacant_beds'], 'icon' => 'beds', 'tone' => 'mint'],
+            ['label' => 'Available Rooms', 'value' => $roomStats['available_rooms'], 'icon' => 'check', 'tone' => 'lime'],
+            ['label' => 'Full Rooms', 'value' => $roomStats['full_rooms'], 'icon' => 'beds', 'tone' => 'lavender'],
+            ['label' => 'Under Maintenance', 'value' => $roomStats['maintenance_rooms'], 'icon' => 'maintenance', 'tone' => 'mint'],
         ];
         ?>
         <?php foreach ($roomStatCards as $stat): ?>
-            <article class="card <?= htmlspecialchars($stat['tone'], ENT_QUOTES, 'UTF-8') ?>">
+            <?php
+            $cardStatus = match ($stat['label']) {
+                'Available Rooms' => 'Available',
+                'Full Rooms' => 'Full',
+                'Under Maintenance' => 'Maintenance',
+                default => '',
+            };
+            $cardQuery = [];
+            if ($cardStatus !== '') {
+                if ($search !== '') $cardQuery['search'] = $search;
+                $cardQuery['status'] = $cardStatus;
+            }
+            $cardHref = 'rooms.php' . ($cardQuery === [] ? '' : '?' . http_build_query($cardQuery));
+            $cardSelected = $statusFilter === $cardStatus;
+            ?>
+            <a class="card room-stat-card <?= htmlspecialchars($stat['tone'], ENT_QUOTES, 'UTF-8') ?><?= $cardSelected ? ' selected' : '' ?>" href="<?= htmlspecialchars($cardHref, ENT_QUOTES, 'UTF-8') ?>" <?= $cardSelected ? 'aria-current="page"' : '' ?>>
                 <div class="card-icon"><?= icon($stat['icon']) ?></div>
                 <div class="card-info">
                     <p><?= htmlspecialchars($stat['label'], ENT_QUOTES, 'UTF-8') ?></p>
                     <h2><?= number_format((int) $stat['value']) ?></h2>
                 </div>
-            </article>
+            </a>
         <?php endforeach; ?>
     </section>
 
     <?php if ($panelAction === 'add' || $panelAction === 'edit'): ?>
-        <dialog class="record-dialog" aria-labelledby="room-form-title">
+        <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="room-form-title">
         <section class="panel room-context-panel">
             <div class="panel-head">
                 <div>
@@ -284,11 +343,7 @@ include __DIR__ . '/../partials/header.php';
                 <?php endforeach; ?>
             <?php endif; ?>
 
-            <p class="room-schema-note">
-                Room type is not stored in the current rooms table, so it is not collected here.
-            </p>
-
-            <form method="post" action="rooms.php" class="room-form">
+            <form method="post" action="rooms.php" class="room-form"<?= $panelAction === 'edit' ? ' enctype="multipart/form-data"' : '' ?>>
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                 <input type="hidden" name="action" value="<?= htmlspecialchars($panelAction, ENT_QUOTES, 'UTF-8') ?>">
                 <?php if ($panelAction === 'edit'): ?>
@@ -305,59 +360,39 @@ include __DIR__ . '/../partials/header.php';
                             name="room_number"
                             type="text"
                             maxlength="20"
-                            <?= $panelAction === 'add' ? 'readonly' : '' ?>
+                            placeholder="e.g. 101"
+                            autocomplete="off"
                             required
+                            autofocus
                             value="<?= htmlspecialchars((string) $formRoom['room_number'], ENT_QUOTES, 'UTF-8') ?>">
                     </div>
 
                     <div class="room-field">
                         <label for="room-capacity">Bed Capacity</label>
                         <?php if ($panelAction === 'add'): ?>
-                            <div class="room-capacity-selector" data-capacity-selector>
-                                <button
-                                    class="room-button room-button-secondary"
-                                    type="button"
-                                    data-capacity-decrement
-                                    aria-label="Decrease bed capacity">-</button>
-                                <input
-                                    id="room-capacity"
-                                    name="capacity"
-                                    type="number"
-                                    min="1"
-                                    max="2147483647"
-                                    step="1"
-                                    required
-                                    value="<?= htmlspecialchars((string) ($formRoom['capacity'] !== '' ? $formRoom['capacity'] : '2'), ENT_QUOTES, 'UTF-8') ?>">
-                                <button
-                                    class="room-button room-button-secondary"
-                                    type="button"
-                                    data-capacity-increment
-                                    aria-label="Increase bed capacity">+</button>
-                            </div>
+                            <select id="room-capacity" name="capacity" required>
+                                <?php foreach (Room::SUPPORTED_CAPACITIES as $capacity): ?>
+                                    <option value="<?= $capacity ?>" <?= (int) $formRoom['capacity'] === $capacity ? 'selected' : '' ?>><?= $capacity ?> <?= $capacity === 1 ? 'bed space' : 'bed spaces' ?></option>
+                                <?php endforeach; ?>
+                            </select>
                         <?php else: ?>
-                            <input
-                                id="room-capacity"
-                                name="capacity"
-                                type="number"
-                                min="1"
-                                max="2147483647"
-                                step="1"
-                                required
-                                value="<?= htmlspecialchars((string) $formRoom['capacity'], ENT_QUOTES, 'UTF-8') ?>">
+                            <?php $displayCapacity = (int) $formRoom['capacity']; ?>
+                            <input id="room-capacity" type="text" value="<?= $displayCapacity ?> <?= $displayCapacity === 1 ? 'bed space' : 'bed spaces' ?>" readonly>
                         <?php endif; ?>
                     </div>
 
                     <div class="room-field">
-                        <label for="room-rent">Monthly Rent</label>
-                            <input
-                                id="room-rent"
-                                name="monthly_rent"
-                                type="number"
-                                min="0"
-                                max="99999999.99"
-                                step="0.01"
-                                required
-                                value="<?= htmlspecialchars((string) $formRoom['monthly_rent'], ENT_QUOTES, 'UTF-8') ?>">
+                        <label for="room-rent">Monthly Room Rent</label>
+                        <input
+                            id="room-rent"
+                            name="monthly_rent"
+                            type="number"
+                            min="0"
+                            max="99999999.99"
+                            step="0.01"
+                            inputmode="decimal"
+                            required
+                            value="<?= htmlspecialchars((string) $formRoom['monthly_rent'], ENT_QUOTES, 'UTF-8') ?>">
                     </div>
 
                     <div class="room-field">
@@ -371,12 +406,57 @@ include __DIR__ . '/../partials/header.php';
                                 </option>
                             <?php endforeach; ?>
                         </select>
-                        <small>Full is calculated from occupied and reserved beds.</small>
                     </div>
+                    <label class="room-field room-public-text-field" for="room-description">
+                        <span>Public Room Description</span>
+                        <textarea id="room-description" name="description" rows="3" maxlength="1500" placeholder="Describe this room using confirmed details"><?= htmlspecialchars((string) $formRoom['description'], ENT_QUOTES, 'UTF-8') ?></textarea>
+                    </label>
+                    <label class="room-field room-public-text-field" for="room-amenities">
+                        <span>Facilities &amp; Amenities</span>
+                        <textarea id="room-amenities" name="amenities" rows="3" maxlength="2500" placeholder="Enter one configured facility or amenity per line"><?= htmlspecialchars((string) $formRoom['amenities'], ENT_QUOTES, 'UTF-8') ?></textarea>
+                    </label>
                 </div>
 
-                <div class="room-form-actions">
-                    <button class="room-button room-button-primary" type="submit" <?= $panelAction === 'add' && $formRoom['room_number'] === '' ? 'disabled' : '' ?>>
+                <?php if ($panelAction === 'edit'): ?>
+                    <?php $illustration = RoomPhoto::displayGallery($selectedRoom, [])[0]; ?>
+                    <section class="room-photo-management" aria-labelledby="room-photos-title"
+                        data-room-photos data-max="<?= RoomPhoto::MAX_PHOTOS_PER_ROOM ?>" data-max-bytes="<?= StudentProfileImage::MAX_BYTES ?>">
+                        <div>
+                            <h3 id="room-photos-title">Room Photos</h3>
+                            <p>Up to <?= RoomPhoto::MAX_PHOTOS_PER_ROOM ?> JPG, PNG, or WebP photos ? 2 MB each</p>
+                        </div>
+                        <div class="room-admin-photo-grid" data-photo-grid>
+                            <?php foreach ($roomPhotosForForm as $index => $photo): ?>
+                                <div class="room-admin-photo-card" data-photo-id="<?= (int) $photo['photo_id'] ?>" data-cover="<?= (int) $photo['is_primary'] ?>">
+                                    <img src="<?= htmlspecialchars(RoomPhoto::url($photo), ENT_QUOTES, 'UTF-8') ?>" alt="Room photo <?= $index + 1 ?>">
+                                </div>
+                            <?php endforeach; ?>
+                            <div class="room-admin-photo-card" data-photo-fallback <?= $roomPhotosForForm ? 'hidden' : '' ?>>
+                                <img src="<?= htmlspecialchars($illustration['src'], ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($illustration['alt'], ENT_QUOTES, 'UTF-8') ?>">
+                                <span class="room-photo-tag">Illustrative</span>
+                            </div>
+                            <button class="room-photo-add" type="button" aria-label="Add room photos" data-photo-add hidden><?= icon('add', 24) ?></button>
+                        </div>
+                        <input type="file" accept="image/jpeg,image/png,image/webp" data-photo-picker hidden>
+                        <input type="file" name="room_photos[]" data-photo-files multiple hidden>
+                        <div data-photo-fields hidden></div>
+                        <p class="room-photo-upload-status" data-photo-status role="status"></p>
+                        <template data-photo-actions>
+                            <details class="room-photo-menu">
+                                <summary aria-label="Photo actions"><?= icon('more', 16) ?></summary>
+                                <div class="room-photo-options">
+                                    <button type="button" data-action="cover">Set as Cover</button>
+                                    <button type="button" data-action="replace">Replace Photo</button>
+                                    <button type="button" data-action="remove">Remove Photo</button>
+                                </div>
+                            </details>
+                        </template>
+                    </section>
+                <?php endif; ?>
+
+                <div class="room-form-actions room-modal-actions">
+                    <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button>
+                    <button class="room-button room-button-primary" type="submit">
                         <?= icon('add') ?>
                         <span><?= $panelAction === 'add' ? 'Save Room' : 'Save Changes' ?></span>
                     </button>
@@ -385,7 +465,7 @@ include __DIR__ . '/../partials/header.php';
         </section>
         </dialog>
     <?php elseif ($panelAction === 'view' && $selectedRoom !== null): ?>
-        <dialog class="record-dialog" aria-labelledby="room-view-title">
+        <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="room-view-title">
         <section class="panel room-context-panel">
             <div class="panel-head">
                 <div>
@@ -402,12 +482,22 @@ include __DIR__ . '/../partials/header.php';
 
             <dl class="room-details-grid">
                 <div><dt>Room Number</dt><dd><?= htmlspecialchars($selectedRoom['room_number'], ENT_QUOTES, 'UTF-8') ?></dd></div>
-                <div><dt>Capacity</dt><dd><?= number_format((int) $selectedRoom['capacity']) ?> beds</dd></div>
+                <div><dt>Capacity</dt><dd><?= $capacityLabel((int) $selectedRoom['capacity']) ?></dd></div>
+                <div><dt>Supported Occupancy</dt><dd><?= $supportedOccupancy((int) $selectedRoom['capacity']) ?></dd></div>
+                <?php if ($arrangement = $currentArrangement($selectedRoom['occupancy_type'])): ?>
+                    <div><dt>Current Arrangement</dt><dd><?= $arrangement ?></dd></div>
+                <?php endif; ?>
                 <div><dt>Occupied Beds</dt><dd><?= number_format((int) $selectedRoom['occupied_beds']) ?></dd></div>
                 <div><dt>Reserved Beds</dt><dd><?= number_format((int) $selectedRoom['reserved_beds']) ?></dd></div>
                 <div><dt>Available Beds</dt><dd><?= number_format((int) $selectedRoom['available_beds']) ?></dd></div>
-                <div><dt>Monthly Rent</dt><dd>₱<?= number_format((float) $selectedRoom['monthly_rent'], 2) ?></dd></div>
+                <div><dt>Monthly Room Rent</dt><dd>₱<?= number_format((float) $selectedRoom['monthly_rent'], 2) ?></dd></div>
                 <div><dt>Room Status</dt><dd><?= htmlspecialchars($selectedRoom['effective_status'], ENT_QUOTES, 'UTF-8') ?></dd></div>
+                <?php if (trim((string) ($selectedRoom['description'] ?? '')) !== ''): ?>
+                    <div class="room-detail-wide"><dt>Public Description</dt><dd><?= nl2br(htmlspecialchars($selectedRoom['description'], ENT_QUOTES, 'UTF-8')) ?></dd></div>
+                <?php endif; ?>
+                <?php if (trim((string) ($selectedRoom['amenities'] ?? '')) !== ''): ?>
+                    <div class="room-detail-wide"><dt>Facilities &amp; Amenities</dt><dd><?= nl2br(htmlspecialchars($selectedRoom['amenities'], ENT_QUOTES, 'UTF-8')) ?></dd></div>
+                <?php endif; ?>
                 <div><dt>Booking Records</dt><dd><?= number_format($references['bookings']) ?></dd></div>
                 <div><dt>Maintenance Records</dt><dd><?= number_format($references['maintenance']) ?></dd></div>
             </dl>
@@ -436,7 +526,7 @@ include __DIR__ . '/../partials/header.php';
         </dialog>
     <?php elseif ($panelAction === 'delete' && $selectedRoom !== null): ?>
         <?php $canDelete = $occupants === [] && $references['bookings'] === 0 && $references['maintenance'] === 0; ?>
-        <dialog class="record-dialog" aria-labelledby="room-delete-title">
+        <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="room-delete-title">
         <section class="panel room-context-panel room-delete-panel">
             <div class="panel-head">
                 <div>
@@ -514,10 +604,11 @@ include __DIR__ . '/../partials/header.php';
                     <tr>
                         <th>Room Number</th>
                         <th>Capacity</th>
-                        <th>Occupied Beds</th>
-                        <th>Reserved Beds</th>
+                        <th>Occupancy Type</th>
+                        <th>Actual Occupants</th>
+                        <th>Confirmed Reserved Beds</th>
                         <th>Available Beds</th>
-                        <th>Monthly Rent</th>
+                        <th>Monthly Room Rental</th>
                         <th>Room Status</th>
                         <th>Actions</th>
                     </tr>
@@ -525,22 +616,28 @@ include __DIR__ . '/../partials/header.php';
                 <tbody>
                     <?php if ($rooms === []): ?>
                         <tr>
-                            <td class="empty" colspan="8">No rooms match your search.</td>
+                            <td class="empty" colspan="9">No rooms match your search.</td>
                         </tr>
                     <?php else: ?>
                         <?php foreach ($rooms as $room): ?>
                             <tr>
                                 <td><strong><?= htmlspecialchars($room['room_number'], ENT_QUOTES, 'UTF-8') ?></strong></td>
-                                <td><?= number_format((int) $room['capacity']) ?></td>
-                                <td><?= number_format((int) $room['occupied_beds']) ?></td>
+                                <td><?= $capacityLabel((int) $room['capacity']) ?></td>
+                                <td>
+                                    <strong><?= $supportedOccupancy((int) $room['capacity']) ?></strong>
+                                    <?php if ($arrangement = $currentArrangement($room['occupancy_type'])): ?>
+                                        <small class="room-cell-support"><?= $arrangement ?></small>
+                                    <?php endif; ?>
+                                </td>
+                                <td><?= number_format((int) $room['actual_occupants']) ?></td>
                                 <td><?= number_format((int) $room['reserved_beds']) ?></td>
                                 <td>
                                     <?= number_format((int) $room['available_beds']) ?>
-                                    <?php if ((int) $room['occupied_beds'] + (int) $room['reserved_beds'] > (int) $room['capacity']): ?>
+                                    <?php if ((int) $room['occupied_beds'] + (int) $room['reserved_beds'] > min(2, (int) $room['capacity'])): ?>
                                         <div class="room-muted">Over capacity</div>
                                     <?php endif; ?>
                                 </td>
-                                <td>₱<?= number_format((float) $room['monthly_rent'], 2) ?></td>
+                                <td><strong class="room-rental-amount">₱<?= number_format((float) $room['monthly_rent'], 2) ?></strong><small class="room-cell-support">Full room rate</small></td>
                                 <td>
                                     <span class="room-status <?= strtolower($room['effective_status']) ?>">
                                         <?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?>
@@ -573,13 +670,54 @@ include __DIR__ . '/../partials/header.php';
                 <?= icon('view', 16) ?><span>View Details</span>
             </a>
             <a href="#" role="menuitem" data-record-action="edit">
-                <?= icon('edit', 16) ?><span>Edit Room</span>
+                <?= icon('edit', 16) ?><span>Edit Room &amp; Photos</span>
             </a>
             <a class="danger" href="#" role="menuitem" data-record-action="delete">
                 <?= icon('delete', 16) ?><span>Delete Room</span>
             </a>
         </div>
     </section>
+
+    <?php $occupancyIssues = Room::getOccupancyIssues($connection); ?>
+    <details class="panel room-list-panel admin-review-accordion occupancy-review-panel" data-review-table>
+        <summary class="admin-review-summary">
+            <span><strong id="occupancy-review-title">Legacy Occupancy &amp; Conflict Review</strong><small>Review legacy assignments and booking conflicts before changing room records.</small></span>
+            <span class="admin-review-count"><?= number_format(count($occupancyIssues)) ?> unresolved</span>
+            <?php include __DIR__ . '/../partials/admin-review-toggle.php'; ?>
+        </summary>
+        <div class="admin-review-content">
+        <?php if ($occupancyIssues === []): ?>
+            <p class="room-muted">No room assignment conflicts were detected.</p>
+        <?php else: ?>
+            <div class="admin-review-controls">
+                <label class="room-field"><span>Search room or issue</span><input type="search" data-review-search placeholder="Room number or issue"></label>
+                <label class="room-field"><span>Issue type</span><select data-review-filter><option value="">All issue types</option><?php foreach (array_unique(array_column($occupancyIssues, 'type')) as $issueType): ?><option value="<?= htmlspecialchars((string) $issueType, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars((string) $issueType, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label>
+                <div class="admin-review-pagination"><button type="button" class="room-button room-button-secondary" data-review-prev>Previous</button><span data-review-page></span><button type="button" class="room-button room-button-secondary" data-review-next>Next</button></div>
+            </div>
+            <div class="table-container"><table class="room-table admin-compact-table"><thead><tr><th>Issue type</th><th>Room</th><th>Summary</th><th>Review</th></tr></thead><tbody>
+                <?php foreach ($occupancyIssues as $issue): ?>
+                    <?php $issueDetails = (string) $issue['details']; ?>
+                    <tr data-issue-type="<?= htmlspecialchars((string) $issue['type'], ENT_QUOTES, 'UTF-8') ?>">
+                        <td><span class="room-review-badge"><?= htmlspecialchars($issue['type'], ENT_QUOTES, 'UTF-8') ?></span></td>
+                        <td><?= htmlspecialchars((string) ($issue['room_number'] ?? '—'), ENT_QUOTES, 'UTF-8') ?></td>
+                        <td><?= htmlspecialchars(mb_strlen($issueDetails) > 90 ? mb_substr($issueDetails, 0, 90) . '…' : $issueDetails, ENT_QUOTES, 'UTF-8') ?></td>
+                        <td><button type="button" class="admin-review-detail-button" data-review-details="<?= htmlspecialchars($issueDetails, ENT_QUOTES, 'UTF-8') ?>" data-review-title="Occupancy conflict details">View Details</button></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody></table></div>
+        <?php endif; ?>
+        </div>
+    </details>
+    <dialog class="record-dialog admin-review-details-dialog" id="admin-review-details-dialog" aria-labelledby="admin-review-details-title">
+        <section class="panel room-context-panel">
+            <div class="panel-head"><h2 id="admin-review-details-title" data-review-detail-title>Record details</h2><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button></div>
+            <p class="admin-review-detail-copy" data-review-detail-copy></p>
+        </section>
+    </dialog>
 </div>
+
+<?php if ($panelAction === 'edit'): ?>
+<script src="../public/js/room-photos.js?v=<?= filemtime(__DIR__ . '/../public/js/room-photos.js') ?>" defer></script>
+<?php endif; ?>
 
 <?php include __DIR__ . '/../partials/footer.php'; ?>

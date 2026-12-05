@@ -424,3 +424,15 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Private payment receipts and GCash QR images
+/storage/private/payment_images/
+/storage/private/maintenance_images/
+/storage/private/student_profiles/
+
+# Local database exports and environment overrides
+.env.*
+/backups/
+*.sql.bak
+*.sql.gz
+*.sql.zip

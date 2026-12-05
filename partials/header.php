@@ -19,6 +19,11 @@ if (!isset($menuItems)) {
 }
 $navigationLabel = $navigationLabel ?? 'Administrator navigation';
 $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
+$isStudentPortal = $userBadgeLabel === 'STUDENT';
+$isAdminPortal = !$isStudentPortal;
+if ($isAdminPortal && (empty($_SESSION['admin_portal_csrf']) || !is_string($_SESSION['admin_portal_csrf']))) {
+    $_SESSION['admin_portal_csrf'] = bin2hex(random_bytes(32));
+}
 ?>
 
 <!DOCTYPE html>
@@ -35,20 +40,27 @@ $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
     <!-- DASHBOARD CSS -->
     <link rel="stylesheet"
           href="/dormitorysystem/public/css/dashboard.css?v=<?= filemtime(__DIR__ . '/../public/css/dashboard.css') ?>">
+    <?php if (!empty($includeRoomExplorationStyles)): ?>
+        <link rel="stylesheet"
+              href="../public/css/room-exploration.css?v=<?= filemtime(__DIR__ . '/../public/css/room-exploration.css') ?>">
+    <?php endif; ?>
+    <link rel="stylesheet" href="../public/css/date-fields.css?v=<?= filemtime(__DIR__ . '/../public/css/date-fields.css') ?>">
+    <script defer src="../public/js/date-fields.js?v=<?= filemtime(__DIR__ . '/../public/js/date-fields.js') ?>"></script>
+    <?php include __DIR__ . '/password-assets.php'; ?>
 </head>
 
 <body>
 
-<div class="app-container">
+<div class="app-container<?= $isStudentPortal ? ' student-app-container' : '' ?>">
 
-    <header class="topbar">
+    <header class="topbar<?= $isStudentPortal ? ' student-topbar' : '' ?>">
         <div class="topbar-brand-group">
             <button
                 class="hamburger-btn"
                 id="hamburgerBtn"
                 type="button"
-                aria-expanded="false"
-                aria-label="Open menu"
+                aria-expanded="<?= $isStudentPortal ? 'true' : 'false' ?>"
+                aria-label="<?= $isStudentPortal ? 'Close menu' : 'Open menu' ?>"
                 aria-controls="slideMenu">
                 <span></span>
                 <span></span>
@@ -65,12 +77,58 @@ $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
                 <span class="admin-label"><?= htmlspecialchars($userBadgeLabel, ENT_QUOTES, 'UTF-8') ?></span>
             </div>
         </div>
+        <?php if ($isStudentPortal): ?>
+            <div class="student-topbar-actions">
+                <div class="student-notification-center" data-notification-center data-api-url="/dormitorysystem/students/notifications_api.php" data-csrf-token="<?= htmlspecialchars($portalCsrf ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                    <button class="student-notification-trigger" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="student-notification-popover" data-notification-toggle>
+                        <?= icon('bell', 20) ?>
+                        <span class="student-notification-count" data-notification-count hidden></span>
+                    </button>
+                    <section class="student-notification-popover" id="student-notification-popover" aria-label="Notifications" hidden>
+                        <header class="student-notification-popover-heading">
+                            <h2>Notifications</h2>
+                            <button class="student-notification-mark-all" type="button" data-notification-mark-all>Mark all as read</button>
+                        </header>
+                        <div class="student-notification-tabs" role="tablist" aria-label="Notification filter">
+                            <button type="button" role="tab" aria-selected="true" aria-label="All" data-notification-filter="all">All</button>
+                            <button type="button" role="tab" aria-selected="false" aria-label="Unread" data-notification-filter="unread">Unread</button>
+                        </div>
+                        <div class="student-notification-items" data-notification-items aria-live="polite">
+                            <p class="student-notification-empty">Loading notifications…</p>
+                        </div>
+                        <a class="student-notification-history-link" href="/dormitorysystem/students/notifications.php">View All Notifications</a>
+                    </section>
+                </div>
+            </div>
+        <?php elseif ($isAdminPortal): ?>
+            <div class="student-topbar-actions">
+                <div class="student-notification-center" data-notification-center data-api-url="/dormitorysystem/warden/notifications_api.php" data-csrf-token="<?= htmlspecialchars($_SESSION['admin_portal_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                    <button class="student-notification-trigger" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="admin-notification-popover" data-notification-toggle>
+                        <?= icon('bell', 20) ?>
+                        <span class="student-notification-count" data-notification-count hidden></span>
+                    </button>
+                    <section class="student-notification-popover" id="admin-notification-popover" aria-label="Notifications" hidden>
+                        <header class="student-notification-popover-heading">
+                            <h2>Notifications</h2>
+                            <button class="student-notification-mark-all" type="button" data-notification-mark-all>Mark all as read</button>
+                        </header>
+                        <div class="student-notification-tabs" role="tablist" aria-label="Notification filter">
+                            <button type="button" role="tab" aria-selected="true" aria-label="All" data-notification-filter="all">All</button>
+                            <button type="button" role="tab" aria-selected="false" aria-label="Unread" data-notification-filter="unread">Unread</button>
+                        </div>
+                        <div class="student-notification-items" data-notification-items aria-live="polite">
+                            <p class="student-notification-empty">Loading notifications…</p>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        <?php endif; ?>
     </header>
 
-    <div class="workspace-shell">
+    <div class="workspace-shell<?= $isStudentPortal ? ' student-workspace-shell' : '' ?>">
 
     <!-- EXPANDABLE MENU -->
-    <nav class="slide-menu" id="slideMenu" aria-label="<?= htmlspecialchars($navigationLabel, ENT_QUOTES, 'UTF-8') ?>" aria-hidden="true">
+    <nav class="slide-menu<?= $isStudentPortal ? ' student-sidebar open' : '' ?>" id="slideMenu" aria-label="<?= htmlspecialchars($navigationLabel, ENT_QUOTES, 'UTF-8') ?>" aria-hidden="<?= $isStudentPortal ? 'false' : 'true' ?>">
 
         <div class="menu-links">
             <?php foreach ($menuItems as $section => $items): ?>
@@ -104,8 +162,13 @@ $userBadgeLabel = $userBadgeLabel ?? 'ADMIN';
 
     </nav>
 
-    <main class="main-content">
-        <div class="page-heading">
+    <main class="main-content<?= $isStudentPortal ? ' student-main-content' : '' ?>">
+        <div class="page-heading<?= isset($renderPageHeadingAction) ? ' page-heading-with-action' : '' ?>">
             <h1><?= htmlspecialchars($pageTitle) ?></h1>
-            <p><?= htmlspecialchars($pageSubtitle) ?></p>
+            <?php if (trim((string) $pageSubtitle) !== ''): ?>
+                <p><?= htmlspecialchars($pageSubtitle) ?></p>
+            <?php endif; ?>
+            <?php if (isset($renderPageHeadingAction)): ?>
+                <div class="page-heading-action"><?php $renderPageHeadingAction(); ?></div>
+            <?php endif; ?>
         </div>

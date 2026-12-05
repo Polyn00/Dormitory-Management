@@ -17,5 +17,6 @@ if (ini_get('session.use_cookies')) {
 
 session_destroy();
 
-header('Location: login.php');
+header('Cache-Control: no-store, private');
+header('Location: ../', true, 303);
 exit;
