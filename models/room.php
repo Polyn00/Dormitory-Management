@@ -4,6 +4,8 @@ require_once __DIR__ . '/room_photo.php';
 
 class Room
 {
+    public const SUPPORTED_CAPACITIES = [1, 2];
+
     private static function roomSelectSql(): string
     {
         return <<<'SQL'
@@ -19,12 +21,16 @@ class Room
                 COALESCE(student_reservations.reserved_beds, 0)
                     + COALESCE(bookings.reserved_beds, 0) AS reserved_beds,
                 COALESCE(occupancy.actual_occupants, 0) AS actual_occupants,
+                COALESCE(occupancy.verified_occupied_beds, 0) AS verified_occupied_beds,
                 CASE
+                    WHEN r.capacity = 1
+                     AND COALESCE(occupancy.shared_beds, 0) + COALESCE(student_reservations.shared_beds, 0) + COALESCE(bookings.shared_beds, 0) > 0 THEN 'Conflict'
                     WHEN COALESCE(occupancy.private_beds, 0) + COALESCE(student_reservations.private_beds, 0) + COALESCE(bookings.private_beds, 0) > 0
                      AND COALESCE(occupancy.shared_beds, 0) + COALESCE(student_reservations.shared_beds, 0) + COALESCE(bookings.shared_beds, 0) > 0 THEN 'Conflict'
                     WHEN COALESCE(occupancy.private_beds, 0) + COALESCE(student_reservations.private_beds, 0) + COALESCE(bookings.private_beds, 0) > 0 THEN 'Private Room'
                     WHEN COALESCE(occupancy.shared_beds, 0) + COALESCE(student_reservations.shared_beds, 0) + COALESCE(bookings.shared_beds, 0) > 0 THEN 'Shared Room'
-                    WHEN COALESCE(occupancy.actual_occupants, 0) > 0 THEN 'Legacy review'
+                    WHEN COALESCE(occupancy.occupied_beds, 0) + COALESCE(student_reservations.reserved_beds, 0)
+                        + COALESCE(bookings.reserved_beds, 0) > 0 THEN 'Legacy review'
                     ELSE '—'
                 END AS occupancy_type,
                 GREATEST(
@@ -45,11 +51,16 @@ class Room
             FROM rooms AS r
             LEFT JOIN (
                 SELECT room_number,
-                    SUM(CASE WHEN occupancy_type = 'Private Room' THEN 2 ELSE 1 END) AS occupied_beds,
-                    SUM(CASE WHEN occupancy_type = 'Private Room' THEN 2 ELSE 0 END) AS private_beds,
+                    SUM(CASE WHEN occupancy_type = 'Private Room' THEN LEAST(capacity, 2) ELSE 1 END) AS occupied_beds,
+                    SUM(CASE WHEN occupancy_type = 'Private Room' THEN LEAST(capacity, 2) ELSE 0 END) AS private_beds,
                     SUM(CASE WHEN occupancy_type = 'Shared Room' THEN 1 ELSE 0 END) AS shared_beds,
+                    SUM(CASE WHEN residency_status IN ('Active', 'Active Resident')
+                        AND move_in_date IS NOT NULL AND agreed_monthly_rent IS NOT NULL
+                        AND (occupancy_type = 'Private Room' OR (occupancy_type = 'Shared Room' AND capacity > 1))
+                        THEN CASE WHEN occupancy_type = 'Private Room' THEN LEAST(capacity, 2) ELSE 1 END
+                        ELSE 0 END) AS verified_occupied_beds,
                     COUNT(*) AS actual_occupants
-                FROM students
+                FROM students JOIN rooms USING (room_number)
                 WHERE room_number IS NOT NULL AND room_number <> ''
                   AND (residency_status IN ('Active', 'Active Resident') OR residency_status IS NULL)
                   AND (move_in_date IS NULL OR move_in_date <= CURDATE())
@@ -58,10 +69,10 @@ class Room
             ) AS occupancy ON occupancy.room_number = r.room_number
             LEFT JOIN (
                 SELECT room_number,
-                    SUM(CASE WHEN occupancy_type = 'Private Room' THEN 2 ELSE 1 END) AS reserved_beds,
-                    SUM(CASE WHEN occupancy_type = 'Private Room' THEN 2 ELSE 0 END) AS private_beds,
+                    SUM(CASE WHEN occupancy_type = 'Private Room' THEN LEAST(capacity, 2) ELSE 1 END) AS reserved_beds,
+                    SUM(CASE WHEN occupancy_type = 'Private Room' THEN LEAST(capacity, 2) ELSE 0 END) AS private_beds,
                     SUM(CASE WHEN occupancy_type = 'Shared Room' THEN 1 ELSE 0 END) AS shared_beds
-                FROM students
+                FROM students JOIN rooms USING (room_number)
                 WHERE residency_status IN ('Pending', 'Pending Move-in')
                   AND room_number IS NOT NULL AND room_number <> ''
                   AND (move_in_date IS NULL OR move_in_date <= CURDATE())
@@ -75,22 +86,26 @@ class Room
                     SUM(shared_beds) AS shared_beds
                 FROM (
                     SELECT b.room_id, b.student_id,
-                        MAX(CASE WHEN b.occupancy_type = 'Private Room' THEN 2 ELSE 1 END) AS reserved_beds,
-                        MAX(CASE WHEN b.occupancy_type = 'Private Room' THEN 2 ELSE 0 END) AS private_beds,
-                        MAX(CASE WHEN b.occupancy_type = 'Shared Room' OR b.occupancy_type IS NULL THEN 1 ELSE 0 END) AS shared_beds
+                        MAX(GREATEST(
+                            (CASE WHEN b.occupancy_type = 'Private Room' THEN LEAST(booked_room.capacity, 2) ELSE 1 END)
+                            - (CASE WHEN assigned.student_id IS NULL THEN 0
+                                    WHEN assigned.occupancy_type = 'Private Room' THEN LEAST(booked_room.capacity, 2) ELSE 1 END),
+                            0
+                        )) AS reserved_beds,
+                        MAX(CASE WHEN b.occupancy_type = 'Private Room' THEN 1 ELSE 0 END) AS private_beds,
+                        MAX(CASE WHEN b.occupancy_type = 'Shared Room' THEN 1 ELSE 0 END) AS shared_beds
                     FROM bookings AS b
                     INNER JOIN students AS booked_student ON booked_student.student_id = b.student_id
-                    WHERE b.booking_status IN ('Pending', 'Approved')
-                      AND COALESCE(b.check_in_date, b.booking_date) <= CURDATE()
-                      AND (b.check_out_date IS NULL OR b.check_out_date > CURDATE())
-                      AND NOT EXISTS (
-                        SELECT 1 FROM students AS assigned
-                        WHERE assigned.student_id = b.student_id
-                          AND assigned.room_number = (SELECT room_number FROM rooms WHERE room_id = b.room_id)
-                          AND (assigned.residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
-                               OR assigned.residency_status IS NULL)
-                          AND (assigned.move_out_date IS NULL OR assigned.move_out_date > CURDATE())
-                      )
+                    INNER JOIN rooms AS booked_room ON booked_room.room_id = b.room_id
+                    LEFT JOIN students AS assigned ON assigned.student_id = b.student_id
+                      AND assigned.room_number = booked_room.room_number
+                      AND (assigned.residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
+                           OR assigned.residency_status IS NULL)
+                      AND (assigned.move_in_date IS NULL OR assigned.move_in_date <= CURDATE())
+                      AND (assigned.move_out_date IS NULL OR assigned.move_out_date > CURDATE())
+                    WHERE b.booking_status = 'Approved'
+                      AND COALESCE(b.actual_check_in_date, b.check_in_date, b.booking_date) <= CURDATE()
+                      AND (COALESCE(b.actual_check_out_date, b.check_out_date) IS NULL OR COALESCE(b.actual_check_out_date, b.check_out_date) > CURDATE())
                     GROUP BY b.room_id, b.student_id
                 ) AS unique_reservations
                 GROUP BY room_id
@@ -113,6 +128,7 @@ class Room
                 COALESCE(SUM(effective_status = \'Maintenance\'), 0) AS maintenance_rooms,
                 COALESCE(SUM(capacity), 0) AS total_beds,
                 COALESCE(SUM(occupied_beds), 0) AS occupied_beds,
+                COALESCE(SUM(verified_occupied_beds), 0) AS verified_occupied_beds,
                 COALESCE(SUM(CASE WHEN effective_status = \'Maintenance\' THEN 0 ELSE available_beds END), 0) AS vacant_beds
              FROM (' . self::roomSelectSql() . ') AS room_rows'
         );
@@ -120,9 +136,17 @@ class Room
         return $statement->fetch();
     }
 
-    public static function occupancyTypes(): array
+    public static function occupancyTypes(int $capacity = 2): array
     {
-        return ['Private Room', 'Shared Room'];
+        return $capacity === 1 ? ['Private Room'] : ['Private Room', 'Shared Room'];
+    }
+
+    public static function bedsRequired(int $capacity, string $occupancyType): int
+    {
+        if (!in_array($occupancyType, self::occupancyTypes($capacity), true)) {
+            throw new DomainException('A one-bed room supports Single Occupancy only.');
+        }
+        return $occupancyType === 'Private Room' ? $capacity : 1;
     }
 
     public static function calculateStudentRent(string $fullRoomRent, string $occupancyType): string
@@ -153,6 +177,7 @@ class Room
         if ($room === false) {
             throw new DomainException('The selected room no longer exists.');
         }
+        $requestedBeds = self::bedsRequired((int) $room['capacity'], $occupancyType);
         $maintenance = $connection->prepare("SELECT status = 'Maintenance' OR EXISTS (SELECT 1 FROM maintenance WHERE room_id = :room_id AND maintenance_status = 'In Progress') FROM rooms WHERE room_id = :room_id_check");
         $maintenance->execute(['room_id' => $roomId, 'room_id_check' => $roomId]);
         if ((int) $maintenance->fetchColumn() === 1) {
@@ -160,8 +185,8 @@ class Room
         }
 
         $assignmentQuery = $connection->prepare(<<<'SQL'
-            SELECT COALESCE(SUM(CASE WHEN occupancy_type = 'Private Room' THEN 2 ELSE 1 END), 0)
-            FROM students
+            SELECT COALESCE(SUM(CASE WHEN occupancy_type = 'Private Room' THEN LEAST(capacity, 2) ELSE 1 END), 0)
+            FROM students JOIN rooms USING (room_number)
             WHERE room_number = :room_number
               AND student_id <> :exclude_student
               AND (residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
@@ -179,21 +204,32 @@ class Room
         $bookingQuery = $connection->prepare(<<<'SQL'
             SELECT COALESCE(SUM(reserved_beds), 0)
             FROM (
-                SELECT b.student_id, MAX(CASE WHEN b.occupancy_type = 'Private Room' THEN 2 ELSE 1 END) AS reserved_beds
+                SELECT b.student_id, MAX(GREATEST(
+                    (CASE WHEN b.occupancy_type = 'Private Room' THEN LEAST(configured.capacity, 2) ELSE 1 END)
+                    - (CASE WHEN assigned.student_id IS NULL THEN 0
+                            WHEN assigned.occupancy_type = 'Private Room' THEN LEAST(configured.capacity, 2) ELSE 1 END),
+                    0
+                )) AS reserved_beds
                 FROM bookings b
+                JOIN rooms AS configured ON configured.room_id = b.room_id
+                LEFT JOIN students AS assigned ON assigned.student_id = b.student_id
+                  AND assigned.room_number = :room_number
+                  AND (assigned.residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
+                       OR assigned.residency_status IS NULL)
+                  AND (assigned.move_in_date IS NULL OR (
+                    assigned.move_in_date < :assignment_range_end
+                    AND assigned.move_in_date < COALESCE(b.actual_check_out_date, b.check_out_date, '9999-12-31')
+                  ))
+                  AND (assigned.move_out_date IS NULL OR (
+                    assigned.move_out_date > :assignment_range_start
+                    AND assigned.move_out_date > COALESCE(b.actual_check_in_date, b.check_in_date, b.booking_date)
+                  ))
                 WHERE b.room_id = :room_id
                   AND b.booking_id <> :exclude_booking
                   AND b.student_id <> :exclude_student
-                  AND b.booking_status IN ('Pending', 'Approved')
-                  AND COALESCE(b.check_in_date, b.booking_date) < :range_end
-                  AND COALESCE(b.check_out_date, '9999-12-31') > :range_start
-                  AND NOT EXISTS (
-                    SELECT 1 FROM students s WHERE s.student_id = b.student_id
-                      AND s.room_number = :room_number
-                      AND (s.residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
-                           OR s.residency_status IS NULL)
-                      AND (s.move_out_date IS NULL OR s.move_out_date > :range_start)
-                  )
+                  AND b.booking_status = 'Approved'
+                  AND COALESCE(b.actual_check_in_date, b.check_in_date, b.booking_date) < :range_end
+                  AND COALESCE(b.actual_check_out_date, b.check_out_date, '9999-12-31') > :range_start
                 GROUP BY b.student_id
             ) AS reservations
         SQL);
@@ -203,13 +239,11 @@ class Room
             'exclude_student' => $excludeStudentId,
             'range_end' => $rangeEnd,
             'range_start' => $rangeStart,
+            'assignment_range_end' => $rangeEnd,
+            'assignment_range_start' => $rangeStart,
             'room_number' => $room['room_number'],
         ]);
         $reservedBeds = (int) $bookingQuery->fetchColumn();
-        $requestedBeds = $occupancyType === 'Private Room' ? 2 : 1;
-        if ($occupancyType === 'Private Room' && ($assignedBeds + $reservedBeds) > 0) {
-            throw new DomainException('Private occupancy requires both beds to be available for the entire stay.');
-        }
         if ($assignedBeds + $reservedBeds + $requestedBeds > (int) $room['capacity']) {
             throw new DomainException('The selected room does not have enough available bed space for these dates.');
         }
@@ -239,7 +273,7 @@ class Room
 
         $overfull = $connection->query(<<<'SQL'
             SELECT r.room_number, r.capacity,
-                SUM(CASE WHEN s.occupancy_type = 'Private Room' THEN 2 ELSE 1 END) AS assigned_beds,
+                SUM(CASE WHEN s.occupancy_type = 'Private Room' THEN LEAST(r.capacity, 2) ELSE 1 END) AS assigned_beds,
                 GROUP_CONCAT(s.student_id ORDER BY s.student_id) AS student_ids
             FROM rooms r JOIN students s ON s.room_number = r.room_number
             WHERE (s.residency_status IN ('Active', 'Active Resident') OR s.residency_status IS NULL)
@@ -250,14 +284,16 @@ class Room
         foreach ($overfull as $row) $issues[] = ['type' => 'Over-capacity room', 'room_number' => $row['room_number'], 'details' => 'Assigned bed spaces exceed capacity ' . min((int) $row['capacity'], 2) . '; student IDs: ' . $row['student_ids'] . '.'];
 
         $duplicates = $connection->query(<<<'SQL'
-            SELECT a.room_id, r.room_number, a.student_id AS first_student, b.student_id AS second_student
+            SELECT r.room_number, a.student_id, a.booking_id AS first_booking, b.booking_id AS second_booking
             FROM bookings a JOIN bookings b ON b.room_id = a.room_id AND b.student_id = a.student_id AND b.booking_id > a.booking_id
             JOIN rooms r ON r.room_id = a.room_id
             WHERE a.booking_status IN ('Pending', 'Approved') AND b.booking_status IN ('Pending', 'Approved')
-              AND COALESCE(a.check_in_date, a.booking_date) < COALESCE(b.check_out_date, '9999-12-31')
-              AND COALESCE(b.check_in_date, b.booking_date) < COALESCE(a.check_out_date, '9999-12-31')
+              AND (COALESCE(a.actual_check_out_date, a.check_out_date) IS NULL OR COALESCE(a.actual_check_out_date, a.check_out_date) > CURDATE())
+              AND (COALESCE(b.actual_check_out_date, b.check_out_date) IS NULL OR COALESCE(b.actual_check_out_date, b.check_out_date) > CURDATE())
+              AND COALESCE(a.actual_check_in_date, a.check_in_date, a.booking_date) < COALESCE(b.actual_check_out_date, b.check_out_date, '9999-12-31')
+              AND COALESCE(b.actual_check_in_date, b.check_in_date, b.booking_date) < COALESCE(a.actual_check_out_date, a.check_out_date, '9999-12-31')
         SQL)->fetchAll();
-        foreach ($duplicates as $row) $issues[] = ['type' => 'Duplicate overlapping reservation', 'room_number' => $row['room_number'], 'details' => 'Student #' . $row['first_student'] . ' has overlapping active booking records in room ' . $row['room_number'] . '.'];
+        foreach ($duplicates as $row) $issues[] = ['type' => 'Overlapping booking records', 'room_number' => $row['room_number'], 'details' => 'Bookings #' . $row['first_booking'] . ' and #' . $row['second_booking'] . ' overlap for Student #' . $row['student_id'] . '.'];
 
         $mismatches = $connection->query(<<<'SQL'
             SELECT b.booking_id, b.student_id, s.student_name, r.room_number AS booking_room, s.room_number AS assigned_room
@@ -265,12 +301,29 @@ class Room
             INNER JOIN students s ON s.student_id = b.student_id
             INNER JOIN rooms r ON r.room_id = b.room_id
             WHERE b.booking_status IN ('Pending', 'Approved')
+              AND (COALESCE(b.actual_check_out_date, b.check_out_date) IS NULL OR COALESCE(b.actual_check_out_date, b.check_out_date) > CURDATE())
               AND s.room_number IS NOT NULL AND s.room_number <> ''
               AND s.room_number <> r.room_number
-              AND COALESCE(b.check_in_date, b.booking_date) < COALESCE(b.check_out_date, '9999-12-31')
+              AND COALESCE(b.actual_check_in_date, b.check_in_date, b.booking_date) < COALESCE(b.actual_check_out_date, b.check_out_date, '9999-12-31')
             ORDER BY b.booking_id
         SQL)->fetchAll();
         foreach ($mismatches as $row) $issues[] = ['type' => 'Booking and assignment room conflict', 'room_number' => $row['booking_room'], 'details' => 'Booking #' . $row['booking_id'] . ' for Student #' . $row['student_id'] . ' (' . $row['student_name'] . ') is in room ' . $row['booking_room'] . ' while the student profile points to room ' . $row['assigned_room'] . '.'];
+
+        $unsupported = $connection->query(<<<'SQL'
+            SELECT b.booking_id, r.room_number
+            FROM bookings b JOIN rooms r ON r.room_id = b.room_id
+            WHERE r.capacity = 1 AND b.occupancy_type = 'Shared Room'
+              AND b.booking_status IN ('Pending', 'Approved')
+              AND (COALESCE(b.actual_check_out_date, b.check_out_date) IS NULL OR COALESCE(b.actual_check_out_date, b.check_out_date) > CURDATE())
+            ORDER BY b.booking_id
+        SQL)->fetchAll();
+        foreach ($unsupported as $row) {
+            $issues[] = [
+                'type' => 'Booking occupancy requires review',
+                'room_number' => $row['room_number'],
+                'details' => 'Booking #' . $row['booking_id'] . ' uses Shared Room occupancy for a one-bed room. Review its recorded agreement.',
+            ];
+        }
 
         foreach (self::getRooms($connection) as $room) {
             $usedBeds = (int) $room['occupied_beds'] + (int) $room['reserved_beds'];
@@ -384,8 +437,8 @@ class Room
     public static function create(PDO $connection, array $room): void
     {
         self::validateRoomNumber((string) ($room['room_number'] ?? ''));
-        if ((int) ($room['capacity'] ?? 0) !== 2) {
-            throw new DomainException('New rooms use the standard capacity of two bed spaces.');
+        if (!in_array(filter_var($room['capacity'] ?? null, FILTER_VALIDATE_INT), self::SUPPORTED_CAPACITIES, true)) {
+            throw new DomainException('Choose one or two bed spaces for the new room.');
         }
         if (!in_array($room['status'] ?? null, ['Available', 'Maintenance'], true)) {
             throw new DomainException('Select Available or Maintenance as the initial room status.');
@@ -412,7 +465,8 @@ class Room
         if (!in_array($room['status'] ?? null, ['Available', 'Maintenance'], true)) {
             throw new DomainException('Select Available or Maintenance as the room status.');
         }
-        $connection->beginTransaction();
+        $ownsTransaction = !$connection->inTransaction();
+        if ($ownsTransaction) $connection->beginTransaction();
 
         try {
             $statement = $connection->prepare(
@@ -478,9 +532,9 @@ class Room
                 ]);
             }
 
-            $connection->commit();
+            if ($ownsTransaction) $connection->commit();
         } catch (PDOException | DomainException $exception) {
-            if ($connection->inTransaction()) {
+            if ($ownsTransaction && $connection->inTransaction()) {
                 $connection->rollBack();
             }
             throw $exception;
@@ -524,8 +578,8 @@ class Room
     private static function countAllocatedBeds(PDO $connection, string $roomNumber): int
     {
         $statement = $connection->prepare(<<<'SQL'
-            SELECT COALESCE(SUM(CASE WHEN occupancy_type = 'Private Room' THEN 2 ELSE 1 END), 0)
-            FROM students
+            SELECT COALESCE(SUM(CASE WHEN occupancy_type = 'Private Room' THEN LEAST(capacity, 2) ELSE 1 END), 0)
+            FROM students JOIN rooms USING (room_number)
             WHERE room_number = :room_number
               AND (residency_status IN ('Active', 'Active Resident', 'Pending', 'Pending Move-in')
                    OR residency_status IS NULL)

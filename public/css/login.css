@@ -227,7 +227,8 @@ body {
     font-weight: 600;
 }
 
-.form input {
+.form input,
+.form .education-fields select {
     width: 100%;
     margin-bottom: 1rem;
     padding: .75rem;
@@ -238,38 +239,26 @@ body {
     font: inherit;
 }
 
-.form input:focus {
+.form input:focus,
+.form .education-fields select:focus {
     outline: 2px solid var(--green);
     outline-offset: 1px;
     background: #fff;
 }
 
-.pw {
-    position: relative;
-}
-
-.pw input {
-    padding-right: 3rem;
-}
-
-.eye {
-    position: absolute;
-    top: 0;
-    right: .25rem;
-    width: 2.5rem;
-    height: 2.75rem;
+.form .education-fields {
     display: grid;
-    place-items: center;
-    border: 0;
-    border-radius: 6px;
-    background: none;
-    color: var(--muted);
-    cursor: pointer;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: .75rem;
+    align-items: start;
+}
+.form .education-fields label { margin: 0; min-width: 0; }
+.form .education-fields label > span { display: block; margin-bottom: .375rem; }
+@media (max-width: 480px) {
+    .form .education-fields { grid-template-columns: minmax(0, 1fr); }
 }
 
-.eye:hover {
-    color: var(--green);
-}
+
 
 .btn {
     width: 100%;
@@ -290,8 +279,7 @@ body {
 .forgot-link:focus-visible,
 .auth-switch a:focus-visible,
 .recovery-contacts a:focus-visible,
-.btn:focus-visible,
-.eye:focus-visible {
+.btn:focus-visible {
     outline: 2px solid var(--green);
     outline-offset: 2px;
 }

@@ -26,7 +26,7 @@ include __DIR__ . '/../partials/public-header.php';
     <article class="public-info-card">
         <span class="public-step">02</span>
         <h2>Cash or GCash</h2>
-        <p>Renters can submit a Cash payment or a GCash payment through the student portal. Ask the administrator for official GCash payment details; they are not published on this public page.</p>
+        <p>Pay cash in person to the dormitory administrator. For GCash, sign in to My Payments to see the official account details and submit your transfer receipt for verification.</p>
     </article>
     <article class="public-info-card">
         <span class="public-step">03</span>

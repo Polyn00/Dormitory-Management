@@ -1,4 +1,12 @@
 
+// Revalidate access before showing a portal page restored from browser history.
+window.addEventListener("pagehide", function (event) {
+    if (event.persisted) document.documentElement.hidden = true;
+});
+window.addEventListener("pageshow", function (event) {
+    if (event.persisted) window.location.reload();
+});
+
 function openDormEaseDialog(dialog) {
     if (!(dialog instanceof HTMLDialogElement)) {
         return;
@@ -21,6 +29,8 @@ function initializeMenu() {
     const storageKey = "dormEase.sidebarOpen";
 
     if (hamburgerBtn && slideMenu) {
+        const isStudentMenu = slideMenu.classList.contains("student-sidebar");
+        const mobileStudentMenu = isStudentMenu ? window.matchMedia("(max-width: 650px)") : null;
         function updateMenu(isOpen) {
             slideMenu.classList.toggle("open", isOpen);
             slideMenu.setAttribute("aria-hidden", String(!isOpen));
@@ -28,14 +38,17 @@ function initializeMenu() {
             hamburgerBtn.setAttribute("aria-label", isOpen ? "Close menu" : "Open menu");
         }
 
-        const savedMenuState = sessionStorage.getItem(storageKey);
-        updateMenu(savedMenuState === null
-            ? slideMenu.classList.contains("student-sidebar")
-            : savedMenuState === "true");
+        function restoreMenu() {
+            const savedMenuState = sessionStorage.getItem(storageKey);
+            updateMenu(!mobileStudentMenu?.matches
+                && (savedMenuState === null ? isStudentMenu : savedMenuState === "true"));
+        }
+        restoreMenu();
+        mobileStudentMenu?.addEventListener("change", restoreMenu);
 
         hamburgerBtn.addEventListener("click", function () {
             const isOpen = hamburgerBtn.getAttribute("aria-expanded") !== "true";
-            sessionStorage.setItem(storageKey, String(isOpen));
+            if (!mobileStudentMenu?.matches) sessionStorage.setItem(storageKey, String(isOpen));
             updateMenu(isOpen);
         });
     }
@@ -50,7 +63,6 @@ function initializeRecordActions() {
         let activeButton = null;
 
         function closeMenu(returnFocus) {
-            menu.classList.remove("is-open");
             menu.hidden = true;
             menu.style.removeProperty("left");
             menu.style.removeProperty("top");
@@ -59,7 +71,7 @@ function initializeRecordActions() {
             if (activeButton) {
                 activeButton.setAttribute("aria-expanded", "false");
                 if (returnFocus) {
-                    activeButton.focus();
+                    activeButton.focus({ preventScroll: true });
                 }
             }
 
@@ -124,11 +136,10 @@ function initializeRecordActions() {
             });
 
             menu.hidden = false;
-            menu.classList.add("is-open");
             positionMenu();
             const firstItem = menu.querySelector('[role="menuitem"]:not([hidden])');
             if (firstItem) {
-                firstItem.focus();
+                firstItem.focus({ preventScroll: true });
             }
         }
 
@@ -269,46 +280,6 @@ function initializeIdentityReviewForm() {
     });
 }
 
-function initializeBookingOccupancyRent() {
-    const occupancy = document.getElementById("booking-occupancy-type");
-    const room = document.getElementById("booking-room");
-    const preview = document.getElementById("booking-rent-preview");
-    if (!occupancy || !room || !preview) {
-        return;
-    }
-
-    function updateBookingRoomChoices() {
-        const privateRoom = occupancy.value === "Private Room";
-        const sharedRoom = occupancy.value === "Shared Room";
-        Array.from(room.options).forEach(function (option) {
-            if (!option.value) {
-                return;
-            }
-            const spaces = Number(privateRoom ? option.dataset.privateBeds : option.dataset.sharedBeds);
-            const eligible = (privateRoom || sharedRoom)
-                && option.dataset.roomStatus !== "Maintenance"
-                && spaces > 0;
-            option.disabled = !eligible;
-            option.hidden = !eligible && option.value !== room.value;
-        });
-
-        const selected = room.options[room.selectedIndex];
-        if (!selected || !selected.value || !(privateRoom || sharedRoom)) {
-            preview.textContent = "Choose an occupancy type and eligible room to calculate this student's monthly rent.";
-            return;
-        }
-        const fullRent = Number(selected.dataset.roomRent);
-        const studentRent = privateRoom ? fullRent : fullRent / 2;
-        preview.textContent = "Full room rate: PHP " + fullRent.toFixed(2)
-            + " · Student monthly rent: PHP " + studentRent.toFixed(2)
-            + (privateRoom ? " (private occupancy)" : " (shared occupancy)");
-    }
-
-    occupancy.addEventListener("change", updateBookingRoomChoices);
-    room.addEventListener("change", updateBookingRoomChoices);
-    updateBookingRoomChoices();
-}
-
 function initializeStudentOccupancyRent() {
     const occupancy = document.getElementById("student-occupancy-type");
     const room = document.getElementById("student-room-assignment");
@@ -318,18 +289,22 @@ function initializeStudentOccupancyRent() {
     }
 
     function updateStudentRooms() {
+        const selected = room.options[room.selectedIndex];
+        const sharedOption = occupancy.querySelector('option[value="Shared Room"]');
+        sharedOption.disabled = Number(selected?.dataset.roomCapacity) === 1;
+        if (sharedOption.disabled && sharedOption.selected) occupancy.value = "";
         const privateRoom = occupancy.value === "Private Room";
         const sharedRoom = occupancy.value === "Shared Room";
         Array.from(room.options).forEach(function (option) {
             if (!option.value) return;
             const freeBeds = Number(option.dataset.availableBeds);
-            const eligible = option.dataset.status !== "Maintenance"
-                && ((privateRoom && freeBeds >= 2) || (sharedRoom && freeBeds >= 1));
+            const capacity = Number(option.dataset.roomCapacity);
+            const eligible = option.dataset.status === "Available"
+                && (!privateRoom || freeBeds >= capacity)
+                && (!sharedRoom || (capacity > 1 && freeBeds >= 1));
             option.disabled = !eligible;
-            option.hidden = !eligible && option.value !== room.value;
         });
-        const selected = room.options[room.selectedIndex];
-        if (!selected || !selected.value || !(privateRoom || sharedRoom)) {
+        if (!selected || !selected.value || selected.disabled || !(privateRoom || sharedRoom)) {
             preview.textContent = "Select occupancy type and an eligible room to calculate monthly rent.";
             return;
         }
@@ -342,59 +317,31 @@ function initializeStudentOccupancyRent() {
     updateStudentRooms();
 }
 
-function initializeSettingsConfirmations() {
-    const settingsPage = document.querySelector("[data-confirm-settings-save]");
-    if (!settingsPage || settingsPage.dataset.confirmSettingsSave !== "true") {
-        return;
-    }
-
-    settingsPage.querySelectorAll("[data-settings-form]").forEach(function (form) {
-        form.addEventListener("submit", function (event) {
-            if (!window.confirm("Save these Settings changes?")) {
-                event.preventDefault();
-            }
-        });
-    });
-}
-
 function initializeSettingsPasswordDialog() {
     const dialog = document.getElementById("admin-password-dialog");
     if (!dialog) {
         return;
     }
 
-    dialog.querySelectorAll("[data-password-toggle]").forEach(function (button) {
-        button.addEventListener("click", function () {
-            const input = document.getElementById(button.dataset.passwordToggle);
-            if (!(input instanceof HTMLInputElement)) {
-                return;
-            }
-
-            const reveal = input.type === "password";
-            input.type = reveal ? "text" : "password";
-            button.textContent = reveal ? "Hide" : "Show";
-            button.setAttribute("aria-pressed", String(reveal));
+    const passwordForm = dialog.querySelector("[data-settings-password-form]");
+    if (dialog.closest("[data-settings-page]")?.dataset.confirmPasswordSave === "true") {
+        passwordForm?.addEventListener("submit", function (event) {
+            if (!window.confirm("Save your new administrator password?")) event.preventDefault();
         });
-    });
+    }
 
     dialog.addEventListener("close", function () {
-        const form = dialog.querySelector("form");
-        if (form) {
-            form.reset();
-        }
-        dialog.querySelectorAll("[data-password-toggle]").forEach(function (button) {
-            const input = document.getElementById(button.dataset.passwordToggle);
-            if (input instanceof HTMLInputElement) {
-                input.type = "password";
-            }
-            button.textContent = "Show";
-            button.setAttribute("aria-pressed", "false");
-        });
+        passwordForm?.reset();
     });
 }
 
 function initializeSettingsTabs() {
-    const tabList = document.querySelector(".settings-tabs");
+    const settings = document.querySelector("[data-settings-page]");
+    if (!settings) return;
+    const navigation = settings.querySelector(".settings-navigation");
+    const save = settings.querySelector("[data-settings-save]");
+    const confirmation = settings.querySelector("[data-settings-confirm]");
+    const tabList = settings.querySelector(".settings-tabs");
     const tabs = tabList ? Array.from(tabList.querySelectorAll("[data-settings-tab]")) : [];
     if (!tabList || tabs.length === 0) {
         return;
@@ -406,6 +353,83 @@ function initializeSettingsTabs() {
     if (panels.some(function (panel) { return !panel; })) {
         return;
     }
+
+    const baselines = JSON.parse(settings.dataset.settingsBaselines);
+    const forms = new Map(panels.map(panel => [panel, panel.querySelector("[data-settings-form]")]));
+    let activePanel;
+    let pendingForm;
+    let confirmedForm;
+    let leaving = false;
+
+    function hasChanges(panel) {
+        const form = forms.get(panel);
+        return !!form && (Object.entries(baselines[panel.id]).some(([name, value]) => {
+            const field = form.elements.namedItem(name);
+            return field.value !== String(value ?? "") || field.validity.badInput;
+        }) || Array.from(form.querySelectorAll('input[type="file"], input[type="checkbox"]')).some(input =>
+            input.type === "file" ? input.files.length > 0 : input.checked !== input.defaultChecked));
+    }
+
+    function updateSave() {
+        const form = forms.get(activePanel);
+        save.disabled = leaving || !form || form.hidden || !hasChanges(activePanel);
+    }
+
+    for (const panel of panels) {
+        const form = forms.get(panel);
+        if (!form) continue;
+        const edit = panel.querySelector("[data-settings-edit]");
+        edit?.addEventListener("click", function (event) {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            edit.hidden = true;
+            panel.querySelector(".settings-readonly").hidden = true;
+            form.hidden = false;
+            form.querySelector("input:not([type=hidden])").focus();
+            updateSave();
+        });
+        form.addEventListener("input", updateSave);
+        form.addEventListener("change", updateSave);
+        form.addEventListener("submit", function (event) {
+            if (confirmedForm === form) {
+                leaving = true;
+                updateSave();
+                return;
+            }
+            event.preventDefault();
+            if (activePanel !== panel || !hasChanges(panel)) return;
+
+            const otherDrafts = panels.filter(other => other !== panel && hasChanges(other));
+            const label = tabs[panels.indexOf(panel)].textContent;
+            confirmation.querySelector("[data-settings-confirm-message]").textContent = otherDrafts.length
+                ? "Save " + label + "? Unsaved changes in " + otherDrafts.map(other => tabs[panels.indexOf(other)].textContent).join(", ") + " will be discarded when this page reloads."
+                : "Save the changes in " + label + "?";
+            pendingForm = form;
+            confirmation.returnValue = "";
+            confirmation.showModal();
+        });
+    }
+
+    save.addEventListener("click", () => forms.get(activePanel)?.requestSubmit());
+    confirmation.addEventListener("close", function () {
+        if (confirmation.returnValue === "save" && pendingForm) {
+            confirmedForm = pendingForm;
+            pendingForm.requestSubmit();
+            confirmedForm = null;
+        }
+        pendingForm = null;
+        if (!save.disabled) save.focus();
+    });
+    window.addEventListener("beforeunload", function (event) {
+        if (!leaving && panels.some(hasChanges)) {
+            event.preventDefault();
+            event.returnValue = "";
+        }
+    });
+    window.addEventListener("pageshow", function () {
+        leaving = false;
+        updateSave();
+    });
 
     function selectTab(selectedTab, updateHash) {
         const selectedPanel = document.getElementById(selectedTab.dataset.settingsTab);
@@ -420,6 +444,9 @@ function initializeSettingsTabs() {
             document.getElementById(tab.dataset.settingsTab).hidden = !isSelected;
         });
 
+        activePanel = selectedPanel;
+        updateSave();
+
         if (updateHash) {
             window.history.replaceState(null, "", window.location.pathname + window.location.search + "#" + selectedPanel.id);
         }
@@ -430,7 +457,7 @@ function initializeSettingsTabs() {
         const target = hashTarget ? document.getElementById(hashTarget) : null;
         const panel = target ? target.closest(".settings-section") : null;
         const tab = tabs.find(function (item) {
-            return item.dataset.settingsTab === (panel ? panel.id : "");
+            return item.dataset.settingsTab === (panel ? panel.id : settings.dataset.settingsActive);
         });
 
         selectTab(tab || tabs[0], false);
@@ -471,7 +498,7 @@ function initializeSettingsTabs() {
     });
 
     window.addEventListener("hashchange", selectTabFromHash);
-    tabList.hidden = false;
+    navigation.hidden = false;
     selectTabFromHash();
 }
 
@@ -536,13 +563,16 @@ function initializePaymentRentPreview() {
             if (currentRequestId !== requestId) {
                 return;
             }
-            if (summary.monthly_rent === null) {
-                monthlyBalance.textContent = "A valid room assignment is required to record a payment.";
+            if (summary.billing_issue || summary.monthly_rent === null) {
+                monthlyBalance.textContent = summary.billing_issue || "A confirmed rental agreement is required to record a payment.";
                 amountInput.max = "0";
                 return;
             }
 
-            monthlyBalance.textContent = "Verified paid: "
+            monthlyBalance.textContent = (summary.is_prorated ? "Prorated first-month rent: " : "Monthly rent: ")
+                + formatCurrency(summary.monthly_rent)
+                + (summary.billing_due_date ? " · Due: " + summary.billing_due_date : "")
+                + " · Verified paid: "
                 + formatCurrency(summary.total_paid)
                 + " · Remaining: "
                 + formatCurrency(summary.remaining_balance);
@@ -723,6 +753,9 @@ function initializeStudentAgreementPreviews() {
     function calculate() {
         if (rent && room && occupancy) {
             const option = room.options[room.selectedIndex];
+            const sharedOption = occupancy.querySelector('option[value="Shared Room"]');
+            sharedOption.disabled = Number(option?.dataset.roomCapacity) === 1;
+            if (sharedOption.disabled && sharedOption.selected) occupancy.value = "";
             const rate = Number(option && option.dataset.monthlyRent);
             if (rate > 0 && occupancy.value) {
                 const amount = occupancy.value === "Private Room" ? rate : rate / 2;
@@ -769,9 +802,7 @@ function initialize() {
     initializeMenu();
     initializeRecordActions();
     initializeIdentityReviewForm();
-    initializeBookingOccupancyRent();
     initializeStudentOccupancyRent();
-    initializeSettingsConfirmations();
     initializeSettingsPasswordDialog();
     initializeSettingsTabs();
     initializeStudentRecordTabs();

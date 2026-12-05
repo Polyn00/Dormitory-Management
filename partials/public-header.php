@@ -6,6 +6,10 @@
     <meta name="description" content="Explore DormEase accommodation, booking, payments, and renter support.">
     <title><?= public_escape($publicPageTitle) ?></title>
     <link rel="stylesheet" href="<?= public_escape($publicAssetPrefix) ?>css/landing.css?v=<?= filemtime(__DIR__ . '/../public/css/landing.css') ?>">
+    <link rel="stylesheet" href="<?= public_escape($publicAssetPrefix) ?>css/date-fields.css?v=<?= filemtime(__DIR__ . '/../public/css/date-fields.css') ?>">
+    <script defer src="<?= public_escape($publicAssetPrefix) ?>js/date-fields.js?v=<?= filemtime(__DIR__ . '/../public/js/date-fields.js') ?>"></script>
+    <script defer src="<?= public_escape($publicAssetPrefix) ?>js/public-navigation.js?v=<?= filemtime(__DIR__ . '/../public/js/public-navigation.js') ?>"></script>
+    <script defer src="<?= public_escape($publicAssetPrefix) ?>js/public-motion.js?v=<?= filemtime(__DIR__ . '/../public/js/public-motion.js') ?>"></script>
 </head>
 <body>
     <header class="site-header">
@@ -17,12 +21,13 @@
             <span>DormEase</span>
         </a>
         <nav class="site-nav" aria-label="Main navigation">
-            <a href="<?= public_escape($publicHomeHref) ?>"<?= $activePublicPage === 'home' ? ' aria-current="page"' : '' ?>>Home</a>
-            <a href="<?= public_escape($publicPagePrefix) ?>rooms.php"<?= $activePublicPage === 'rooms' ? ' aria-current="page"' : '' ?>>Rooms</a>
-            <a href="<?= public_escape($publicPagePrefix) ?>booking.php"<?= $activePublicPage === 'booking' ? ' aria-current="page"' : '' ?>>Bookings</a>
-            <a href="<?= public_escape($publicPagePrefix) ?>payments.php"<?= $activePublicPage === 'payments' ? ' aria-current="page"' : '' ?>>Payments</a>
-            <a href="<?= public_escape($publicPagePrefix) ?>maintenance.php"<?= $activePublicPage === 'maintenance' ? ' aria-current="page"' : '' ?>>Maintenance</a>
-            <a href="<?= public_escape($publicPagePrefix) ?>contact.php"<?= $activePublicPage === 'contact' ? ' aria-current="page"' : '' ?>>Contact</a>
+            <a data-public-page="home" href="<?= public_escape($publicHomeHref) ?>"<?= $activePublicPage === 'home' ? ' aria-current="page"' : '' ?>>Home</a>
+            <a data-public-page="rooms" href="<?= public_escape($publicPagePrefix) ?>rooms.php"<?= $activePublicPage === 'rooms' ? ' aria-current="page"' : '' ?>>Rooms</a>
+            <a data-public-page="booking" href="<?= public_escape($publicPagePrefix) ?>booking.php"<?= $activePublicPage === 'booking' ? ' aria-current="page"' : '' ?>>Bookings</a>
+            <a data-public-page="payments" href="<?= public_escape($publicPagePrefix) ?>payments.php"<?= $activePublicPage === 'payments' ? ' aria-current="page"' : '' ?>>Payments</a>
+            <a data-public-page="maintenance" href="<?= public_escape($publicPagePrefix) ?>maintenance.php"<?= $activePublicPage === 'maintenance' ? ' aria-current="page"' : '' ?>>Maintenance</a>
+            <a data-public-page="contact" href="<?= public_escape($publicPagePrefix) ?>contact.php"<?= $activePublicPage === 'contact' ? ' aria-current="page"' : '' ?>>Contact</a>
+            <span class="site-nav-indicator" aria-hidden="true" hidden></span>
         </nav>
         <a class="button header-sign-in" href="<?= public_escape($publicLoginHref) ?>">Sign in</a>
     </header>

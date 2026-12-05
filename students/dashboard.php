@@ -9,9 +9,12 @@ if (Payment::normalizeBillingMonth($month) === null) {
     $month = Payment::currentBillingMonth($connection);
 }
 
-$summary = $portalStudent && $portalIsActiveResident
-    ? Payment::getMonthlySummary($connection, (int) $portalStudent['student_id'], $month)
+$billingStudentId = (int) ($portalStudent['student_id'] ?? 0);
+$billingIssue = Payment::getBillingEligibilityIssue($connection, $billingStudentId, $month);
+$summary = $billingIssue === null
+    ? Payment::getMonthlySummary($connection, $billingStudentId, $month)
     : null;
+$billingDueDate = $summary['billing_due_date'] ?? null;
 $bookingRecords = $portalStudent
     ? Booking::getForStudentUser($connection, $portalUserId)
     : [];
@@ -75,7 +78,7 @@ $paymentSummary = $summary ?? [
     'available_for_new_payment' => null,
     'payment_status' => $portalIsActiveResident ? 'Needs Agreement Review' : 'Not applicable',
 ];
-$rentConfirmed = $portalIsActiveResident && $paymentSummary['monthly_rent'] !== null;
+$rentConfirmed = $paymentSummary['monthly_rent'] !== null;
 $canSubmitPayment = $rentConfirmed
     && !($paymentSummary['room_assignment_pending'] ?? false)
     && $paymentSummary['available_for_new_payment'] !== null
@@ -158,7 +161,7 @@ render_student_header(
                 <?php if ($roomNumber !== null && !$roomUnderReview): ?>
                     <a class="room-button room-button-secondary student-dashboard-action" href="room.php">View Room</a>
                 <?php else: ?>
-                    <a class="room-button room-button-primary student-dashboard-action" href="../public/rooms.php">Explore Available Rooms</a>
+                    <a class="room-button room-button-primary student-dashboard-action" href="rooms.php">Explore Available Rooms</a>
                 <?php endif; ?>
             </article>
 
@@ -178,15 +181,16 @@ render_student_header(
                         <button class="room-button room-button-secondary" type="submit">View</button>
                     </form>
                     <dl class="student-dashboard-details student-payment-details">
-                        <div><dt>Agreed Monthly Rent</dt><dd><?= $rentConfirmed ? $money($paymentSummary['monthly_rent']) : 'Not finalized' ?></dd></div>
+                        <div><dt><?= !empty($paymentSummary['is_prorated']) ? 'Prorated First-Month Rent' : 'Monthly Rent' ?></dt><dd><?= $paymentSummary['monthly_rent'] !== null ? $money($paymentSummary['monthly_rent']) : 'Not finalized' ?></dd></div>
                         <div><dt>Verified Payments</dt><dd><?= $money($paymentSummary['total_paid']) ?></dd></div>
                         <div><dt>Remaining Balance</dt><dd><?= $rentConfirmed ? $money($paymentSummary['remaining_balance']) : 'Not finalized' ?></dd></div>
+                        <div><dt>Payment Due Date</dt><dd><?= $billingDueDate ? $esc($dateLabel($billingDueDate)) : 'Not available' ?></dd></div>
                         <div><dt>Payment Status</dt><dd><span class="payment-status student-dashboard-payment-status <?= $esc($paymentStatusClass) ?>"><?= $esc($paymentStatus) ?></span></dd></div>
                     </dl>
                     <?php if ($canSubmitPayment): ?>
                         <a class="room-button room-button-primary student-dashboard-action" href="payments.php?billing_month=<?= rawurlencode(substr($month, 0, 7)) ?>">Submit Payment</a>
                     <?php else: ?>
-                        <p class="student-payment-unavailable"><?= $rentConfirmed ? 'No payable balance for this month.' : 'Payment submission is unavailable until your rental agreement is finalized.' ?></p>
+                        <p class="student-payment-unavailable"><?= $esc($billingIssue ?? 'No payable balance for this month.') ?></p>
                         <button class="room-button room-button-primary student-dashboard-action" type="button" disabled>Submit Payment</button>
                     <?php endif; ?>
                 <?php endif; ?>

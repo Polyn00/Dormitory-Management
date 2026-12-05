@@ -1,5 +1,8 @@
 <?php
 require_once __DIR__ . '/../settings/database.php';
+require_once __DIR__ . '/dorm_date.php';
+
+date_default_timezone_set(DormDate::TIME_ZONE);
 
 class Database {
     private static ?PDO $conn = null;
@@ -11,6 +14,7 @@ class Database {
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             ]);
+            self::$conn->exec('SET SESSION time_zone = ' . self::$conn->quote(DormDate::SQL_TIME_ZONE));
         }
         return self::$conn;
     }

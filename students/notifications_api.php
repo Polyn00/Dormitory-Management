@@ -3,6 +3,7 @@ require_once __DIR__ . '/../partials/session.php';
 require_once __DIR__ . '/../models/database.php';
 require_once __DIR__ . '/../models/student.php';
 require_once __DIR__ . '/../models/payment.php';
+require_once __DIR__ . '/../models/notification_destination.php';
 
 require_login('student');
 
@@ -65,12 +66,19 @@ try {
     }
 
     $action = $request['action'] ?? '';
+    $destination = null;
     if ($action === 'mark-all-read') {
         Student::markAllPortalNotificationsRead($connection, $userId);
-    } elseif ($action === 'mark-read') {
+    } elseif ($action === 'mark-read' || $action === 'open') {
         $notificationId = filter_var($request['notification_id'] ?? null, FILTER_VALIDATE_INT);
         if ($notificationId === false || $notificationId < 1) {
             $respond(['error' => 'Select a valid notification.'], 400);
+        }
+        if ($action === 'open') {
+            $destination = NotificationDestination::forNotification($connection, 'student', $userId, $notificationId);
+            if ($destination === null) {
+                $respond(['error' => 'This notification is unavailable.'], 404);
+            }
         }
         Student::markPortalNotificationRead($connection, $userId, $notificationId);
     } else {
@@ -81,6 +89,7 @@ try {
         'notifications' => Student::getPortalNotifications($connection, $userId, 25),
         'unread_count' => Student::getUnreadPortalNotificationCount($connection, $userId),
         'total_count' => Student::getPortalNotificationCount($connection, $userId),
+        'destination' => $destination,
     ]);
 } catch (Throwable $exception) {
     error_log('Student portal notification request failed: ' . $exception->getMessage());

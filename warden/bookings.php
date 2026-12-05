@@ -14,17 +14,20 @@ $csrfToken = $_SESSION['booking_csrf_token'];
 $flash = $_SESSION['booking_flash'] ?? null;
 unset($_SESSION['booking_flash']);
 
-$students = Booking::getStudents($connection);
 $rooms = Booking::getRooms($connection);
-$studentIds = array_map('strval', array_column($students, 'student_id'));
 $roomIds = array_map('strval', array_column($rooms, 'room_id'));
 $supportsRejected = Booking::supportsRejectedStatus($connection);
 $currentDate = Booking::currentDate($connection);
 $errors = [];
-$validActions = ['view', 'edit', 'approve', 'reject', 'release'];
+$validActions = ['view', 'approve', 'reject', 'release', 'review', 'move-in', 'reschedule', 'date-review'];
 $panelAction = $_SERVER['REQUEST_METHOD'] === 'POST'
     ? (isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '')
     : (isset($_GET['action']) && is_string($_GET['action']) ? $_GET['action'] : '');
+$retiredEdit = $panelAction === 'edit';
+if ($retiredEdit) {
+    http_response_code(410);
+    $errors[] = 'Edit Booking has been removed. Use the actions available for the booking’s current status.';
+}
 if (!in_array($panelAction, $validActions, true)) {
     $panelAction = '';
 }
@@ -40,109 +43,53 @@ $parseId = static function ($value): int {
 $readString = static function (array $source, string $key): string {
     return isset($source[$key]) && is_string($source[$key]) ? trim($source[$key]) : '';
 };
-$parseDate = static function (string $value): ?string {
-    if ($value === '') {
-        return null;
-    }
+$parseDate = [DormDate::class, 'parse'];
 
-    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
-    $dateErrors = DateTimeImmutable::getLastErrors();
-    if ($date === false
-        || ($dateErrors !== false
-            && ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0))
-        || $date->format('Y-m-d') !== $value) {
-        return null;
-    }
-
-    return $value;
+$identityClass = static fn(string $status): string => match ($status) {
+    'Verified' => 'approved',
+    'Rejected', 'Account disabled' => 'rejected',
+    default => 'pending',
 };
-
+$identityReviewUrl = static fn(int $id): string => 'students.php?review_for_booking=' . $id . '#pending-registrations-title';
 $bookingId = 0;
 $selectedBooking = null;
-$formBooking = [
-    'student_id' => '',
-    'room_id' => '',
-    'occupancy_type' => '',
-    'booking_date' => $currentDate,
-    'check_in_date' => '',
-    'check_out_date' => '',
-];
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$retiredEdit) {
+    $bookingId = $parseId($_POST['booking_id'] ?? 0);
     $submittedToken = $readString($_POST, 'csrf_token');
     if (!hash_equals($csrfToken, $submittedToken)) {
         $errors[] = 'Your session token has expired. Reload the page and try again.';
-    } elseif ($panelAction === 'edit') {
-        $bookingId = $parseId($_POST['booking_id'] ?? 0);
-        $studentId = $parseId($_POST['student_id'] ?? 0);
-        $roomId = $parseId($_POST['room_id'] ?? 0);
-        $occupancyType = $readString($_POST, 'occupancy_type');
-        $bookingDateInput = $readString($_POST, 'booking_date');
-        $checkInInput = $readString($_POST, 'check_in_date');
-        $checkOutInput = $readString($_POST, 'check_out_date');
-        $bookingDate = $parseDate($bookingDateInput);
-        $checkInDate = $parseDate($checkInInput);
-        $checkOutDate = $parseDate($checkOutInput);
-        $formBooking = [
-            'student_id' => (string) $studentId,
-            'room_id' => (string) $roomId,
-            'occupancy_type' => $occupancyType,
-            'booking_date' => $bookingDateInput,
-            'check_in_date' => $checkInInput,
-            'check_out_date' => $checkOutInput,
-        ];
-
-        if ($bookingId < 1) {
-            $errors[] = 'The booking to edit could not be identified.';
-        }
-        if (!in_array((string) $studentId, $studentIds, true)) {
-            $errors[] = 'Select an existing student.';
-        }
-        if (!in_array((string) $roomId, $roomIds, true)) {
-            $errors[] = 'Select an existing room.';
-        }
-        if (!in_array($occupancyType, Room::occupancyTypes(), true)) {
-            $errors[] = 'Select Private Room or Shared Room.';
-        }
-        if ($bookingDate === null || $bookingDate > $currentDate) {
-            $errors[] = 'Booking date must be a valid date no later than today.';
-        }
-        if ($checkInInput !== '' && $checkInDate === null) {
-            $errors[] = 'Enter a valid move-in date.';
-        }
-        if ($checkOutInput !== '' && $checkOutDate === null) {
-            $errors[] = 'Enter a valid move-out date.';
-        }
-        if ($checkInDate !== null && $bookingDate !== null && $checkInDate < $bookingDate) {
-            $errors[] = 'Move-in date cannot be before the booking date.';
-        }
-        $dateStart = $checkInDate ?? $bookingDate;
-        if ($checkOutDate !== null && $dateStart !== null && $checkOutDate <= $dateStart) {
-            $errors[] = 'Move-out date must be after the move-in date.';
-        }
-
-        if ($errors === []) {
-            try {
-                Booking::update($connection, $bookingId, [
-                    'student_id' => $studentId,
-                    'room_id' => $roomId,
-                    'occupancy_type' => $occupancyType,
-                    'booking_date' => $bookingDate,
-                    'check_in_date' => $checkInDate,
-                    'check_out_date' => $checkOutDate,
-                ]);
-                $_SESSION['booking_flash'] = [
-                    'type' => 'success',
-                    'message' => 'Booking details updated successfully.',
-                ];
-                header('Location: bookings.php');
-                exit;
-            } catch (DomainException $exception) {
-                $errors[] = $exception->getMessage();
-            } catch (PDOException $exception) {
-                error_log('Booking update database error: ' . $exception->getMessage());
-                $errors[] = 'The booking could not be updated because of a database error.';
+    } elseif (in_array($panelAction, ['review', 'move-in', 'reschedule', 'date-review'], true)) {
+        try {
+            if ($panelAction === 'review') {
+                Booking::correctOccupancy($connection, $bookingId, (int) $_SESSION['user_id'],
+                    $readString($_POST, 'occupancy_type'), $readString($_POST, 'correction_reason'),
+                    $readString($_POST, 'discussed') === 'yes', $readString($_POST, 'agreement_snapshot'));
+                $message = 'Occupancy corrected. The reservation is ready for actual move-in review.';
+            } elseif ($panelAction === 'reschedule') {
+                Booking::reschedule($connection, $bookingId, (int) $_SESSION['user_id'],
+                    $readString($_POST, 'scheduled_date'), $readString($_POST, 'reschedule_reason'),
+                    $readString($_POST, 'previous_date'));
+                $message = 'Move-in rescheduled and the student notified.';
+            } elseif ($panelAction === 'date-review') {
+                Booking::recordHistoricalDateReview($connection, $bookingId, (int) $_SESSION['user_id'],
+                    $readString($_POST, 'proposed_actual_date'), $readString($_POST, 'date_review_note'));
+                $message = 'Historical date review recorded in the booking history.';
+            } else {
+                if ($readString($_POST, 'confirm_action') !== 'yes') {
+                    throw new DomainException('Confirm that the student has actually moved into the requested room.');
+                }
+                Booking::confirmActualMoveIn($connection, $bookingId, (int) $_SESSION['user_id'],
+                    $readString($_POST, 'effective_date'), $readString($_POST, 'agreement_snapshot'));
+                $message = 'Actual move-in confirmed and room assignment updated.';
             }
+            $_SESSION['booking_flash'] = ['type' => 'success', 'message' => $message];
+            header('Location: bookings.php?action=view&id=' . $bookingId, true, 303);
+            exit;
+        } catch (DomainException $exception) {
+            $errors[] = $exception->getMessage();
+        } catch (PDOException $exception) {
+            error_log('Booking occupancy workflow: ' . $exception->getMessage());
+            $errors[] = 'The booking could not be updated. Reload the booking and try again.';
         }
     } elseif (in_array($panelAction, ['approve', 'reject', 'release'], true)) {
         $bookingId = $parseId($_POST['booking_id'] ?? 0);
@@ -195,24 +142,20 @@ if ($panelAction !== '') {
     if ($selectedBooking === null) {
         $errors[] = 'The requested booking could not be found.';
         $panelAction = '';
-    } elseif (($panelAction === 'edit' && !Booking::canEdit($selectedBooking))
-        || ($panelAction === 'approve' && $selectedBooking['stored_status'] !== 'Pending')
+    } elseif (($panelAction === 'approve' && $selectedBooking['stored_status'] !== 'Pending')
         || ($panelAction === 'reject'
             && (!$supportsRejected || $selectedBooking['stored_status'] !== 'Pending'))
-        || ($panelAction === 'release' && !Booking::canReleaseReservation($selectedBooking))) {
+        || ($panelAction === 'release' && !Booking::canReleaseReservation($selectedBooking))
+        || ($panelAction === 'review' && !Booking::requiresOccupancyReview($selectedBooking))
+        || ($panelAction === 'reschedule' && !Booking::canReschedule($selectedBooking))
+        || ($panelAction === 'date-review' && $selectedBooking['stored_status'] !== 'Approved')
+        || ($panelAction === 'move-in' && !Booking::canConfirmActualMoveIn($selectedBooking))) {
         $errors[] = $panelAction === 'reject' && !$supportsRejected
             ? 'The Rejected status is not available until the database migration is applied.'
             : 'This action is not available for the booking’s current status.';
         $panelAction = '';
-    } elseif ($panelAction === 'edit' && $_SERVER['REQUEST_METHOD'] !== 'POST') {
-        $formBooking = [
-            'student_id' => (string) $selectedBooking['student_id'],
-            'room_id' => (string) $selectedBooking['room_id'],
-            'occupancy_type' => (string) ($selectedBooking['occupancy_type'] ?? ''),
-            'booking_date' => $selectedBooking['booking_date'],
-            'check_in_date' => $selectedBooking['check_in_date'] ?? '',
-            'check_out_date' => $selectedBooking['check_out_date'] ?? '',
-        ];
+    } elseif ($panelAction === 'approve' && $selectedBooking['identity_status'] !== 'Verified') {
+        $panelAction = 'view';
     }
 }
 
@@ -229,6 +172,7 @@ if ($roomFilter > 0 && !in_array((string) $roomFilter, $roomIds, true)) {
 $bookingDateFilterInput = $readString($_GET, 'booking_date');
 $bookingDateFilter = $parseDate($bookingDateFilterInput);
 if ($bookingDateFilter === null) {
+    if ($bookingDateFilterInput !== '') $errors[] = 'Enter a valid booking date to filter the records.';
     $bookingDateFilterInput = '';
 }
 
@@ -261,7 +205,7 @@ include __DIR__ . '/../partials/header.php';
         </div>
     <?php endif; ?>
 
-    <?php foreach ($errors as $error): ?>
+    <?php foreach (in_array($panelAction, ['review', 'move-in', 'reschedule', 'date-review'], true) ? [] : $errors as $error): ?>
         <div class="room-notice error" role="alert">
             <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
         </div>
@@ -300,7 +244,7 @@ include __DIR__ . '/../partials/header.php';
                 <section class="panel room-context-panel booking-dialog-panel">
                     <div class="panel-head">
                         <div>
-                            <h2 id="booking-view-title">Booking #<?= (int) $selectedBooking['booking_id'] ?></h2>
+                            <h2 id="booking-view-title">Booking Details · #<?= (int) $selectedBooking['booking_id'] ?></h2>
                             <p>Booking details, student information, and room request.</p>
                         </div>
                         <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button>
@@ -308,96 +252,81 @@ include __DIR__ . '/../partials/header.php';
                     <dl class="room-details-grid booking-details-grid">
                         <div><dt>Student</dt><dd><?= htmlspecialchars($studentName, ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Contact Number</dt><dd><?= htmlspecialchars($selectedBooking['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Identity Verification</dt><dd><span class="booking-status <?= $identityClass($selectedBooking['identity_status']) ?>"><?= htmlspecialchars($selectedBooking['identity_status']) ?></span></dd></div>
                         <div><dt>Requested Room</dt><dd><?= htmlspecialchars($roomNumber, ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Currently Assigned Room</dt><dd><?= htmlspecialchars($selectedBooking['assigned_room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Booking Date</dt><dd><?= htmlspecialchars($selectedBooking['booking_date'], ENT_QUOTES, 'UTF-8') ?></dd></div>
-                        <div><dt>Move-in Date</dt><dd><?= htmlspecialchars($selectedBooking['check_in_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
-                        <div><dt>Move-out Date</dt><dd><?= htmlspecialchars($selectedBooking['check_out_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Scheduled Move-in</dt><dd><?= htmlspecialchars($selectedBooking['check_in_date'] ?? $selectedBooking['booking_date'], ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Actual Move-in Date</dt><dd><?= htmlspecialchars($selectedBooking['actual_check_in_date'] ?? 'Not recorded') ?></dd></div>
+                        <div><dt>Legacy Expected Move-out</dt><dd><?= htmlspecialchars($selectedBooking['check_out_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                        <div><dt>Actual Move-out Date</dt><dd><?= htmlspecialchars($selectedBooking['actual_check_out_date'] ?? 'Not recorded') ?></dd></div>
                         <div><dt>Room Capacity</dt><dd><?= number_format((int) $selectedBooking['room_capacity']) ?> beds</dd></div>
                         <div><dt>Occupancy Type</dt><dd><?= htmlspecialchars($selectedBooking['occupancy_type'] ?? 'Needs review', ENT_QUOTES, 'UTF-8') ?></dd></div>
                         <div><dt>Full Room Rate</dt><dd>₱<?= number_format((float) ($selectedBooking['room_monthly_rent'] ?? $selectedBooking['monthly_rent']), 2) ?></dd></div>
                         <div><dt>Student Monthly Rent</dt><dd><?= $selectedBooking['student_monthly_rent'] === null ? 'Needs agreement review' : '₱' . number_format((float) $selectedBooking['student_monthly_rent'], 2) ?></dd></div>
                         <div><dt>Booking Status</dt><dd><span class="booking-status <?= htmlspecialchars($bookingStatusClass, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($selectedBooking['effective_status'], ENT_QUOTES, 'UTF-8') ?></span></dd></div>
                     </dl>
+                    <?php foreach (Booking::occupancyReviews($connection, $bookingId) as $review): ?>
+                        <div class="room-notice">
+                            <strong>Occupancy correction · <?= htmlspecialchars($review['reviewed_at']) ?> · <?= htmlspecialchars($review['username'] ?? ('Admin #' . $review['changed_by'])) ?></strong>
+                            <p><?= htmlspecialchars($review['original_occupancy'] ?? 'Unrecorded occupancy') ?> (<?= $review['original_student_rent'] !== null ? '₱' . number_format((float) $review['original_student_rent'], 2) : 'Rent unrecorded' ?>)
+                                → <?= htmlspecialchars($review['revised_occupancy']) ?> (₱<?= number_format((float) $review['revised_student_rent'], 2) ?> per month).</p>
+                            <p><?= htmlspecialchars($review['correction_reason']) ?></p>
+                            <?php if ($review['actual_move_in'] !== null): ?><p>Actual move-in confirmed for <?= htmlspecialchars($review['actual_move_in']) ?>.</p><?php endif; ?>
+                        </div>
+                    <?php endforeach; ?>
+                    <?php foreach (Booking::historicalDateReviews($connection, $bookingId) as $dateReview): ?>
+                        <div class="room-notice">
+                            <strong>Historical date review · <?= htmlspecialchars($dateReview['reviewed_at']) ?> · <?= htmlspecialchars($dateReview['username'] ?? ('Admin #' . $dateReview['reviewed_by'])) ?></strong>
+                            <p>Recorded actual move-in <?= htmlspecialchars($dateReview['recorded_actual_date'] ?? 'none') ?>. Reported date <?= htmlspecialchars($dateReview['proposed_actual_date']) ?>.</p>
+                            <p><?= htmlspecialchars($dateReview['review_note']) ?></p>
+                        </div>
+                    <?php endforeach; ?>
+                    <?php foreach (Booking::scheduleHistory($connection, $bookingId) as $change): ?>
+                        <div class="room-notice">
+                            <strong>Schedule changed · <?= htmlspecialchars($change['changed_at']) ?> · <?= htmlspecialchars($change['username'] ?? ('Admin #' . $change['changed_by'])) ?></strong>
+                            <p><?= htmlspecialchars($change['previous_check_in_date'] ?? $selectedBooking['booking_date']) ?> → <?= htmlspecialchars($change['revised_check_in_date']) ?></p>
+                            <p><?= htmlspecialchars($change['reason']) ?></p>
+                        </div>
+                    <?php endforeach; ?>
+                    <?php if (Booking::requiresOccupancyReview($selectedBooking)): ?>
+                        <p class="room-notice error" role="status">Occupancy review required. The recorded agreement is incomplete or incompatible with the room capacity.</p>
+                    <?php elseif (Booking::canConfirmActualMoveIn($selectedBooking)): ?>
+                        <p class="room-notice" role="status">Confirm the actual move-in or transfer after the student arrives.</p>
+                    <?php endif; ?>
+                    <?php if ($selectedBooking['stored_status'] === 'Pending'): ?>
+                        <div class="room-form-actions booking-detail-actions">
+                            <?php if ($selectedBooking['identity_status'] === 'Verified'): ?>
+                                <a class="room-button room-button-primary" href="bookings.php?action=approve&amp;id=<?= $bookingId ?>">Approve Booking</a>
+                            <?php else: ?>
+                                <a class="room-button room-button-primary" href="<?= htmlspecialchars($identityReviewUrl($bookingId)) ?>">Review Student Identity</a>
+                            <?php endif; ?>
+                        </div>
+                    <?php endif; ?>
+                    <?php if (Booking::canReschedule($selectedBooking)): ?>
+                        <div class="room-form-actions">
+                            <a class="room-button room-button-secondary" href="bookings.php?action=reschedule&amp;id=<?= $bookingId ?>">Reschedule Move-in</a>
+                        </div>
+                    <?php endif; ?>
                     <?php if (Booking::canReleaseReservation($selectedBooking)): ?>
                         <div class="room-form-actions booking-detail-actions">
+                            <?php if (Booking::requiresOccupancyReview($selectedBooking)): ?>
+                                <a class="room-button room-button-primary" href="bookings.php?action=review&amp;id=<?= $bookingId ?>">Review Occupancy</a>
+                            <?php elseif (Booking::canConfirmActualMoveIn($selectedBooking)): ?>
+                                <a class="room-button room-button-primary" href="bookings.php?action=move-in&amp;id=<?= $bookingId ?>">Confirm Actual Move-in</a>
+                            <?php endif; ?>
                             <a class="room-button room-button-danger" href="bookings.php?action=release&amp;id=<?= (int) $selectedBooking['booking_id'] ?>">
                                 <?= icon('delete') ?><span>Release Reservation</span>
                             </a>
                         </div>
                     <?php endif; ?>
+                    <?php if ($selectedBooking['stored_status'] === 'Approved'): ?>
+                        <div class="room-form-actions"><a class="room-button room-button-secondary" href="bookings.php?action=date-review&amp;id=<?= $bookingId ?>">Review Historical Date</a></div>
+                    <?php endif; ?>
                 </section>
             </dialog>
-        <?php elseif ($panelAction === 'edit'): ?>
-            <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="booking-edit-title">
-                <section class="panel room-context-panel booking-dialog-panel">
-                    <div class="panel-head">
-                        <div>
-                            <h2 id="booking-edit-title">Edit Booking #<?= (int) $selectedBooking['booking_id'] ?></h2>
-                            <p>Update the student, room, and booking dates.</p>
-                        </div>
-                        <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button>
-                    </div>
-                    <form method="post" action="bookings.php" class="room-form">
-                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
-                        <input type="hidden" name="action" value="edit">
-                        <input type="hidden" name="booking_id" value="<?= (int) $selectedBooking['booking_id'] ?>">
-                        <div class="room-form-grid booking-form-grid">
-                            <label class="room-field" for="booking-student">
-                                <span>Student</span>
-                                <select id="booking-student" name="student_id" required>
-                                    <?php foreach ($students as $student): ?>
-                                        <option value="<?= (int) $student['student_id'] ?>" <?= $formBooking['student_id'] === (string) $student['student_id'] ? 'selected' : '' ?>>
-                                            <?= htmlspecialchars($student['student_name'], ENT_QUOTES, 'UTF-8') ?>
-                                        </option>
-                                    <?php endforeach; ?>
-                                </select>
-                            </label>
-                            <label class="room-field" for="booking-room">
-                                <span>Requested Room</span>
-                                <select id="booking-room" name="room_id" required>
-                                    <?php foreach ($rooms as $room): ?>
-                                        <?php
-                                        $currentBookingBeds = $selectedBooking !== null && (int) $selectedBooking['room_id'] === (int) $room['room_id']
-                                            ? (($selectedBooking['occupancy_type'] ?? '') === 'Private Room' ? 2 : 1)
-                                            : 0;
-                                        $availableForEdit = (int) $room['available_beds'] + $currentBookingBeds;
-                                        ?>
-                                        <option value="<?= (int) $room['room_id'] ?>" data-room-rent="<?= htmlspecialchars((string) $room['monthly_rent'], ENT_QUOTES, 'UTF-8') ?>" data-room-status="<?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?>" data-shared-beds="<?= min(2, $availableForEdit) ?>" data-private-beds="<?= $availableForEdit >= 2 ? '2' : '0' ?>" <?= $formBooking['room_id'] === (string) $room['room_id'] ? 'selected' : '' ?>>
-                                            Room <?= htmlspecialchars($room['room_number'], ENT_QUOTES, 'UTF-8') ?> · <?= min(2, (int) $room['capacity']) ?> beds · <?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?> · ₱<?= number_format((float) $room['monthly_rent'], 2) ?> full room rate
-                                        </option>
-                                    <?php endforeach; ?>
-                                </select>
-                            </label>
-                            <label class="room-field" for="booking-occupancy-type">
-                                <span>Occupancy Type</span>
-                                <select id="booking-occupancy-type" name="occupancy_type" required>
-                                    <option value="">Select occupancy type</option>
-                                    <?php foreach (Room::occupancyTypes() as $occupancyType): ?>
-                                        <option value="<?= htmlspecialchars($occupancyType, ENT_QUOTES, 'UTF-8') ?>" <?= $formBooking['occupancy_type'] === $occupancyType ? 'selected' : '' ?>><?= htmlspecialchars($occupancyType, ENT_QUOTES, 'UTF-8') ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                            </label>
-                            <p class="room-muted booking-rent-preview" id="booking-rent-preview" aria-live="polite">Choose an occupancy type and room to calculate this student’s monthly rent.</p>
-                            <label class="room-field" for="booking-date">
-                                <span>Booking Date</span>
-                                <input id="booking-date" name="booking_date" type="date" max="<?= htmlspecialchars($currentDate, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($formBooking['booking_date'], ENT_QUOTES, 'UTF-8') ?>" required>
-                            </label>
-                            <label class="room-field" for="booking-check-in">
-                                <span>Requested Move-in</span>
-                                <input id="booking-check-in" name="check_in_date" type="date" value="<?= htmlspecialchars($formBooking['check_in_date'], ENT_QUOTES, 'UTF-8') ?>">
-                            </label>
-                            <label class="room-field" for="booking-check-out">
-                                <span>Requested Move-out</span>
-                                <input id="booking-check-out" name="check_out_date" type="date" value="<?= htmlspecialchars($formBooking['check_out_date'], ENT_QUOTES, 'UTF-8') ?>">
-                            </label>
-                        </div>
-                        <div class="room-form-actions">
-                            <button class="room-button room-button-primary" type="submit"><?= icon('edit') ?><span>Save Booking</span></button>
-                        </div>
-                    </form>
-                </section>
-            </dialog>
+        <?php elseif (in_array($panelAction, ['review', 'move-in', 'reschedule', 'date-review'], true)): ?>
+            <?php include __DIR__ . '/../partials/booking-occupancy-review.php'; ?>
         <?php else: ?>
             <?php
             $confirmHeading = [
@@ -498,7 +427,7 @@ include __DIR__ . '/../partials/header.php';
                         <th>Occupancy / Rent</th>
                         <th>Booking Date</th>
                         <th>Move-in</th>
-                        <th>Move-out</th>
+                        <th>Actual Move-out</th>
                         <th>Status</th>
                         <th>Actions</th>
                     </tr>
@@ -515,13 +444,23 @@ include __DIR__ . '/../partials/header.php';
                                 'view' => 'bookings.php?action=view&id=' . (int) $booking['booking_id'],
                             ];
                             if ($booking['stored_status'] === 'Pending') {
-                                $rowActions['approve'] = 'bookings.php?action=approve&id=' . (int) $booking['booking_id'];
+                                if ($booking['identity_status'] === 'Verified') {
+                                    $rowActions['approve'] = 'bookings.php?action=approve&id=' . (int) $booking['booking_id'];
+                                } else {
+                                    $rowActions['identity'] = $identityReviewUrl((int) $booking['booking_id']);
+                                }
                                 if ($supportsRejected) {
                                     $rowActions['reject'] = 'bookings.php?action=reject&id=' . (int) $booking['booking_id'];
                                 }
-                                $rowActions['edit'] = 'bookings.php?action=edit&id=' . (int) $booking['booking_id'];
-                            } elseif ($booking['stored_status'] === 'Approved' && $rowStatus === 'Approved') {
-                                $rowActions['edit'] = 'bookings.php?action=edit&id=' . (int) $booking['booking_id'];
+
+                            }
+                            if (Booking::requiresOccupancyReview($booking)) {
+                                $rowActions['review'] = 'bookings.php?action=review&id=' . (int) $booking['booking_id'];
+                            } elseif (Booking::canConfirmActualMoveIn($booking)) {
+                                $rowActions['move-in'] = 'bookings.php?action=move-in&id=' . (int) $booking['booking_id'];
+                            }
+                            if (Booking::canReschedule($booking)) {
+                                $rowActions['reschedule'] = 'bookings.php?action=reschedule&id=' . (int) $booking['booking_id'];
                             }
                             ?>
                             <tr>
@@ -529,12 +468,15 @@ include __DIR__ . '/../partials/header.php';
                                 <td>
                                     <strong><?= htmlspecialchars($booking['student_name'], ENT_QUOTES, 'UTF-8') ?></strong>
                                     <small class="booking-subtext"><?= htmlspecialchars($booking['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></small>
+                                    <span class="booking-status <?= $identityClass($booking['identity_status']) ?>"><?= htmlspecialchars($booking['identity_status']) ?></span>
                                 </td>
                                 <td><?= htmlspecialchars($booking['room_number'], ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= htmlspecialchars($booking['occupancy_type'] ?? 'Needs review', ENT_QUOTES, 'UTF-8') ?><small class="booking-subtext"><?= $booking['student_monthly_rent'] === null ? 'Rent not reviewed' : '₱' . number_format((float) $booking['student_monthly_rent'], 2) . ' / month' ?></small></td>
+                                <td><?= htmlspecialchars($booking['occupancy_type'] ?? 'Needs review', ENT_QUOTES, 'UTF-8') ?><small class="booking-subtext"><?= $booking['student_monthly_rent'] === null ? 'Rent not reviewed' : '₱' . number_format((float) $booking['student_monthly_rent'], 2) . ' / month' ?></small>
+                                    <?php if (Booking::requiresOccupancyReview($booking)): ?><small class="booking-subtext"><strong>Occupancy review required</strong></small><?php endif; ?>
+                                </td>
                                 <td><?= htmlspecialchars($booking['booking_date'], ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($booking['check_in_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= htmlspecialchars($booking['check_out_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($booking['actual_check_out_date'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><span class="booking-status <?= htmlspecialchars($rowStatusClass, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($rowStatus, ENT_QUOTES, 'UTF-8') ?></span></td>
                                 <td>
                                     <button
@@ -559,10 +501,13 @@ include __DIR__ . '/../partials/header.php';
         </div>
 
         <div class="record-action-menu" id="record-action-menu" role="menu" aria-label="Booking actions" hidden>
-            <a href="#" role="menuitem" data-record-action="view"><?= icon('view', 16) ?><span>View Details</span></a>
-            <a href="#" role="menuitem" data-record-action="approve"><?= icon('check', 16) ?><span>Approve</span></a>
-            <a class="danger" href="#" role="menuitem" data-record-action="reject"><?= icon('reject', 16) ?><span>Reject</span></a>
-            <a href="#" role="menuitem" data-record-action="edit"><?= icon('edit', 16) ?><span>Edit</span></a>
+            <a href="#" role="menuitem" data-record-action="view"><?= icon('view', 16) ?><span>View Booking Details</span></a>
+            <a href="#" role="menuitem" data-record-action="identity"><?= icon('view', 16) ?><span>Review Student Identity</span></a>
+            <a href="#" role="menuitem" data-record-action="approve"><?= icon('check', 16) ?><span>Approve Booking</span></a>
+            <a class="danger" href="#" role="menuitem" data-record-action="reject"><?= icon('reject', 16) ?><span>Reject Booking</span></a>
+            <a href="#" role="menuitem" data-record-action="review"><?= icon('edit', 16) ?><span>Review Occupancy</span></a>
+            <a href="#" role="menuitem" data-record-action="move-in"><?= icon('check', 16) ?><span>Confirm Actual Move-in</span></a>
+            <a href="#" role="menuitem" data-record-action="reschedule"><?= icon('edit', 16) ?><span>Reschedule Move-in</span></a>
         </div>
     </section>
 </div>

@@ -1,8 +1,11 @@
 <?php
 require_once __DIR__ . '/../partials/session.php';
 require_once __DIR__ . '/../partials/icons.php';
+require_once __DIR__ . '/../partials/password-field.php';
 require_once __DIR__ . '/../models/database.php';
 require_once __DIR__ . '/../models/system_settings.php';
+require_once __DIR__ . '/../models/payment_configuration.php';
+require_once __DIR__ . '/../models/room.php';
 
 require_login('admin');
 
@@ -42,6 +45,8 @@ $administratorId = filter_var($_SESSION['user_id'] ?? null, FILTER_VALIDATE_INT)
 $administratorId = $administratorId === false ? 0 : (int) $administratorId;
 $administrator = SystemSettings::getAdministrator($connection, $administratorId);
 $dormitorySettings = SystemSettings::getDormitorySettings($connection);
+$paymentConfiguration = PaymentConfiguration::get($connection);
+$escape = static fn($value): string => htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 $legacySocialUrl = trim((string) ($dormitorySettings['facebook_messenger_url'] ?? ''));
 $legacySocialHost = strtolower((string) (parse_url($legacySocialUrl, PHP_URL_HOST) ?: ''));
 $facebookHosts = ['facebook.com', 'www.facebook.com'];
@@ -69,12 +74,23 @@ $dormitoryForm = [
 ];
 $dormitoryView = $dormitoryForm;
 $administratorView = $administratorForm;
-$confirmSettingsSave = (bool) $dormitorySettings['confirm_settings_save'];
+$settingsBaselines = [
+    'dormitory-information' => $dormitoryForm,
+    'administrator-account' => $administratorForm,
+    'payment-configuration' => array_intersect_key($paymentConfiguration, array_flip(PaymentConfiguration::FIELDS)),
+];
+$settingsActive = [
+    'save-dormitory' => 'dormitory-information',
+    'save-administrator' => 'administrator-account',
+    'save-payment-configuration' => 'payment-configuration',
+    'change-password' => 'administrator-account',
+][$submittedAction] ?? '';
 $dormitoryEditMode = $readString($_GET, 'edit') === 'dormitory'
     || $submittedAction === 'save-dormitory';
 $administratorEditMode = $readString($_GET, 'edit') === 'administrator'
     || $submittedAction === 'save-administrator';
 $passwordDialogOpen = $submittedAction === 'change-password';
+$passwordErrors = [];
 
 if ($administrator === null) {
     http_response_code(403);
@@ -236,19 +252,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             : '';
 
         if ($currentPassword === '') {
-            $errors[] = 'Current password is required.';
+            $passwordErrors['current'] = 'Current password is required.';
         }
         if (strlen($newPassword) < 12 || strlen($newPassword) > 72) {
-            $errors[] = 'New password must be between 12 and 72 bytes long.';
+            $passwordErrors['new'] = 'New password must be between 12 and 72 bytes long.';
         }
         if (!hash_equals($newPassword, $confirmPassword)) {
-            $errors[] = 'New password and confirmation do not match.';
+            $passwordErrors['confirm'] = 'New password and confirmation do not match.';
         }
         if ($currentPassword !== '' && hash_equals($currentPassword, $newPassword)) {
-            $errors[] = 'Choose a new password different from the current password.';
+            $passwordErrors['new'] = 'Choose a new password different from the current password.';
         }
 
-        if ($errors === []) {
+        if ($passwordErrors === []) {
             try {
                 SystemSettings::changeAdministratorPassword(
                     $connection,
@@ -263,26 +279,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 header('Location: settings.php#administrator-password', true, 303);
                 exit;
             } catch (DomainException $exception) {
-                $errors[] = $exception->getMessage();
+                $passwordErrors['current'] = $exception->getMessage();
             } catch (PDOException $exception) {
                 error_log('Administrator password update database error: ' . $exception->getMessage());
                 $errors[] = 'The password could not be changed because of a database error.';
             }
         }
-    } elseif ($submittedAction === 'save-preferences') {
-        $confirmSettingsSave = $readString($_POST, 'confirm_settings_save') === '1';
-
+    } elseif ($submittedAction === 'save-payment-configuration') {
+        $fields = [];
+        foreach (PaymentConfiguration::FIELDS as $field) {
+            $fields[$field] = $readString($_POST, $field);
+        }
+        $paymentConfiguration = array_replace($paymentConfiguration, $fields);
         try {
-            SystemSettings::savePreferences($connection, $confirmSettingsSave);
-            $_SESSION['settings_flash'] = [
-                'type' => 'success',
-                'message' => 'System preferences saved successfully.',
-            ];
-            header('Location: settings.php#system-preferences', true, 303);
+            PaymentConfiguration::save($connection, $fields, $_FILES['gcash_qr'] ?? [], $readString($_POST, 'remove_qr') === '1');
+            $_SESSION['settings_flash'] = ['type' => 'success', 'message' => 'Payment configuration saved.'];
+            header('Location: settings.php#payment-configuration', true, 303);
             exit;
+        } catch (DomainException $exception) {
+            $errors[] = $exception->getMessage();
         } catch (PDOException $exception) {
-            error_log('System preferences database error: ' . $exception->getMessage());
-            $errors[] = 'System preferences could not be saved because of a database error.';
+            error_log('Payment configuration database error: ' . $exception->getMessage());
+            $errors[] = 'Payment configuration could not be saved.';
         }
     } else {
         $errors[] = 'The requested settings action is invalid.';
@@ -291,17 +309,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $dormitorySettings = SystemSettings::getDormitorySettings($connection);
 $confirmSettingsSave = (bool) $dormitorySettings['confirm_settings_save'];
-$nonstandardCapacityRooms = $connection->query(
-    'SELECT room_number, capacity FROM rooms WHERE capacity <> 2 ORDER BY room_number'
-)->fetchAll();
+$capacityQuery = $connection->prepare('SELECT room_number, capacity FROM rooms WHERE capacity NOT IN (?, ?) ORDER BY room_number');
+$capacityQuery->execute(Room::SUPPORTED_CAPACITIES);
+$roomWarnings = array_map(static fn(array $room): string =>
+    'Room ' . $room['room_number'] . ' has an unsupported capacity of ' . $room['capacity'] . '.', $capacityQuery->fetchAll());
+foreach (Room::getOccupancyIssues($connection) as $issue) {
+    if (in_array($issue['type'], ['Invalid room reference', 'Over-capacity room', 'Overlapping booking records',
+        'Booking occupancy requires review', 'Room occupancy conflict'], true)) {
+        $roomWarnings[] = $issue['details'];
+    }
+}
 $pageTitle = 'Settings';
-$pageSubtitle = 'Manage dormitory information and administrator preferences.';
+$pageSubtitle = 'Manage dormitory information, administrator details, room settings, and payments.';
 $activePage = 'settings';
 
 include __DIR__ . '/../partials/header.php';
 ?>
 
-<div class="rooms-page settings-page" data-confirm-settings-save="<?= $confirmSettingsSave ? 'true' : 'false' ?>">
+<div class="rooms-page settings-page" data-settings-page data-settings-active="<?= $escape($settingsActive) ?>"
+     data-settings-baselines="<?= $escape(json_encode($settingsBaselines, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR)) ?>"
+     data-confirm-password-save="<?= $confirmSettingsSave ? 'true' : 'false' ?>">
     <?php if (is_array($flash)): ?>
         <div class="room-notice <?= $flash['type'] === 'success' ? 'success' : 'error' ?>" role="status">
             <?= htmlspecialchars($flash['message'], ENT_QUOTES, 'UTF-8') ?>
@@ -314,11 +341,16 @@ include __DIR__ . '/../partials/header.php';
         </div>
     <?php endforeach; ?>
 
-    <div class="settings-tabs" role="tablist" aria-label="Settings sections" hidden>
+    <div class="settings-navigation" hidden>
+        <div class="settings-tabs" role="tablist" aria-label="Settings sections">
         <button class="settings-tab" id="settings-tab-dormitory" type="button" role="tab" aria-controls="dormitory-information" data-settings-tab="dormitory-information">Dormitory Information</button>
         <button class="settings-tab" id="settings-tab-administrator" type="button" role="tab" aria-controls="administrator-account" data-settings-tab="administrator-account">Administrator Account</button>
         <button class="settings-tab" id="settings-tab-rooms" type="button" role="tab" aria-controls="room-settings" data-settings-tab="room-settings">Room Settings</button>
-        <button class="settings-tab" id="settings-tab-preferences" type="button" role="tab" aria-controls="system-preferences" data-settings-tab="system-preferences">System Preferences</button>
+        <button class="settings-tab" id="settings-tab-payments" type="button" role="tab" aria-controls="payment-configuration" data-settings-tab="payment-configuration">Payment Configuration</button>
+        </div>
+        <button class="room-button room-button-primary settings-save" type="button" data-settings-save disabled>
+            <?= icon('check', 16) ?><span>Save Changes</span>
+        </button>
     </div>
 
     <section class="panel room-context-panel settings-section" id="dormitory-information">
@@ -330,7 +362,7 @@ include __DIR__ . '/../partials/header.php';
             </div>
             <div class="settings-section-actions">
                 <?php if (!$dormitoryEditMode): ?>
-                    <a class="room-button room-button-secondary" href="settings.php?edit=dormitory#dormitory-information">Edit Information</a>
+                    <a class="room-button room-button-secondary" data-settings-edit href="settings.php?edit=dormitory#dormitory-information">Edit Information</a>
                 <?php endif; ?>
             </div>
         </div>
@@ -414,10 +446,6 @@ include __DIR__ . '/../partials/header.php';
                     <textarea id="dormitory-description" name="description" rows="4" maxlength="5000"><?= htmlspecialchars($dormitoryForm['description'], ENT_QUOTES, 'UTF-8') ?></textarea>
                 </label>
             </div>
-            <div class="room-form-actions settings-form-actions">
-                <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Save Changes</span></button>
-                <a class="room-button room-button-secondary" href="settings.php#dormitory-information">Cancel</a>
-            </div>
         </form>
     </section>
 
@@ -430,7 +458,7 @@ include __DIR__ . '/../partials/header.php';
             </div>
             <div class="settings-section-actions">
                 <?php if (!$administratorEditMode): ?>
-                    <a class="room-button room-button-secondary" href="settings.php?edit=administrator#administrator-account">Edit Profile</a>
+                    <a class="room-button room-button-secondary" data-settings-edit href="settings.php?edit=administrator#administrator-account">Edit Profile</a>
                 <?php endif; ?>
             </div>
         </div>
@@ -456,10 +484,6 @@ include __DIR__ . '/../partials/header.php';
                     <input id="administrator-email" name="email_address" type="email" maxlength="254" autocomplete="email" value="<?= htmlspecialchars($administratorForm['email_address'], ENT_QUOTES, 'UTF-8') ?>">
                 </label>
             </div>
-            <div class="room-form-actions settings-form-actions">
-                <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Update Profile</span></button>
-                <a class="room-button room-button-secondary" href="settings.php#administrator-account">Cancel</a>
-            </div>
         </form>
 
         <div class="settings-subsection" id="administrator-password">
@@ -469,42 +493,30 @@ include __DIR__ . '/../partials/header.php';
             </div>
             <button class="room-button room-button-secondary" type="button" data-dialog-trigger="admin-password-dialog">Change Password</button>
         </div>
-        <dialog class="record-dialog settings-password-dialog" id="admin-password-dialog" data-open-on-load="<?= $passwordDialogOpen && $errors !== [] ? 'true' : 'false' ?>" aria-labelledby="admin-password-dialog-title">
+        <dialog class="record-dialog settings-password-dialog administrator-password-dialog" id="admin-password-dialog"
+            data-open-on-load="<?= $passwordDialogOpen && ($errors !== [] || $passwordErrors !== []) ? 'true' : 'false' ?>"
+            aria-labelledby="admin-password-dialog-title">
             <section class="panel room-context-panel">
-                <div class="settings-section-heading">
-                    <div class="settings-section-icon"><?= icon('accounts') ?></div>
-                    <div class="settings-section-copy">
-                        <h2 id="admin-password-dialog-title">Change Administrator Password</h2>
-                        <p>Confirm your current password and choose a new password of at least 12 characters.</p>
-                    </div>
-                </div>
-                <?php if ($passwordDialogOpen && $errors !== []): ?>
+                <header class="password-dialog-heading">
+                    <h2 id="admin-password-dialog-title"><?= icon('lock', 19) ?><span>Change Password</span></h2>
+                    <button class="room-icon-button password-dialog-close" type="button" data-record-dialog-close aria-label="Close password dialog"><?= icon('reject', 17) ?></button>
+                </header>
+                <?php if ($passwordDialogOpen): ?>
                     <?php foreach ($errors as $error): ?>
-                        <div class="room-notice error" role="alert"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
+                        <div class="room-notice error" role="alert"><?= $escape($error) ?></div>
                     <?php endforeach; ?>
                 <?php endif; ?>
-            <form method="post" action="settings.php#administrator-password" class="room-form settings-form" data-settings-form autocomplete="off">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
-                <input type="hidden" name="action" value="change-password">
-                <div class="room-form-grid settings-form-grid">
-                    <label class="room-field" for="current-password">
-                        <span>Current Password</span>
-                        <div class="settings-password-input"><input id="current-password" name="current_password" type="password" autocomplete="current-password" required><button type="button" data-password-toggle="current-password" aria-pressed="false">Show</button></div>
-                    </label>
-                    <label class="room-field" for="new-password">
-                        <span>New Password</span>
-                        <div class="settings-password-input"><input id="new-password" name="new_password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><button type="button" data-password-toggle="new-password" aria-pressed="false">Show</button></div>
-                    </label>
-                    <label class="room-field" for="confirm-password">
-                        <span>Confirm New Password</span>
-                        <div class="settings-password-input"><input id="confirm-password" name="confirm_password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><button type="button" data-password-toggle="confirm-password" aria-pressed="false">Show</button></div>
-                    </label>
-                </div>
-                <div class="room-form-actions settings-form-actions settings-password-actions">
-                    <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button>
-                    <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Change Password</span></button>
-                </div>
-            </form>
+                <form method="post" action="settings.php#administrator-password" class="room-form password-form" data-settings-password-form autocomplete="off">
+                    <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken) ?>">
+                    <input type="hidden" name="action" value="change-password">
+                    <?php render_password_field('current-password', 'current_password', 'Current Password', 'Enter your current password', 'current-password', '', $passwordErrors['current'] ?? ''); ?>
+                    <?php render_password_field('new-password', 'new_password', 'New Password', 'Enter a new password', 'new-password', '', $passwordErrors['new'] ?? ''); ?>
+                    <?php render_password_field('confirm-password', 'confirm_password', 'Confirm New Password', 'Re-enter your new password', 'new-password', 'new-password', $passwordErrors['confirm'] ?? ''); ?>
+                    <div class="room-form-actions password-dialog-actions">
+                        <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button>
+                        <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Change Password</span></button>
+                    </div>
+                </form>
             </section>
         </dialog>
     </section>
@@ -514,59 +526,97 @@ include __DIR__ . '/../partials/header.php';
             <div class="settings-section-icon"><?= icon('beds') ?></div>
             <div>
                 <h2>Room Settings</h2>
-                <p>Standard capacity and rental rules used for room assignments and bookings.</p>
+                <p>Capacity and rental rules for room assignments and bookings.</p>
             </div>
         </div>
         <dl class="room-policy-grid">
-            <div><dt>Standard Room Capacity</dt><dd>2 beds per room</dd></div>
-            <div><dt>Bed Configuration</dt><dd>1 double-deck bed</dd></div>
-            <div><dt>Maximum Residents</dt><dd>2 students per room</dd></div>
+            <div><dt>Room Capacity</dt><dd>1–2 bed spaces per room</dd></div>
+            <div><dt>Maximum Residents</dt><dd>Based on room capacity</dd></div>
+            <div><dt>Single-bed Rooms</dt><dd>Private occupancy only</dd></div>
+            <div><dt>Double-bed Rooms</dt><dd>Private or shared occupancy</dd></div>
             <div><dt>Private Occupancy</dt><dd>100% of the monthly room rent</dd></div>
             <div><dt>Shared Occupancy</dt><dd>50% of the full monthly room rent per student</dd></div>
         </dl>
-        <?php if ($nonstandardCapacityRooms === []): ?>
-            <p class="room-muted">All current rooms use the standard two-bed capacity.</p>
-        <?php else: ?>
+        <?php if ($roomWarnings !== []): ?>
             <div class="room-notice error" role="status">
-                <strong>Capacity review required.</strong> Existing nonstandard room capacities are preserved:
-                <?= implode(', ', array_map(static fn(array $room): string => 'Room ' . $room['room_number'] . ' (' . $room['capacity'] . ' beds)', $nonstandardCapacityRooms)) ?>.
+                <strong>Room conflicts to review</strong>
+                <ul><?php foreach ($roomWarnings as $warning): ?><li><?= $escape($warning) ?></li><?php endforeach; ?></ul>
             </div>
         <?php endif; ?>
+        <div class="room-form settings-form">
+            <label class="room-field">
+                <span>Monthly Rental Due Date</span>
+                <input class="rental-due-date" type="text" value="1st of every month" aria-describedby="rental-due-date-help" readonly>
+                <small id="rental-due-date-help">First-month rent is prorated from the actual move-in date, including the day of arrival, and is due when move-in is confirmed. Advance and overdue payments are accepted.</small>
+            </label>
+        </div>
         <div class="room-availability-rules">
             <h3>Room Availability Rules</h3>
             <dl>
                 <div><dt>Available</dt><dd>At least one bed is available for assignment.</dd></div>
-                <div><dt>Full</dt><dd>All assignable beds are occupied or reserved; private occupancy reserves both beds.</dd></div>
+                <div><dt>Full</dt><dd>All bed spaces are occupied or reserved. Private occupancy reserves the entire room.</dd></div>
                 <div><dt>Maintenance</dt><dd>The room is temporarily unavailable for assignment.</dd></div>
             </dl>
         </div>
     </section>
-    <section class="panel room-context-panel settings-section" id="system-preferences">
+    <section class="panel room-context-panel settings-section" id="payment-configuration">
         <div class="settings-section-heading">
-            <div class="settings-section-icon"><?= icon('settings') ?></div>
-            <div>
-                <h2>System Preferences</h2>
-                <p>Choose whether DormEase confirms before saving preference changes.</p>
+            <div class="settings-section-icon"><?= icon('payments') ?></div>
+            <div class="settings-section-copy">
+                <h2>Payment Configuration</h2>
+                <p>Manage the payment details students see in My Payments.</p>
             </div>
         </div>
-        <form method="post" action="settings.php#system-preferences" class="room-form settings-form" data-settings-form>
-            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
-            <input type="hidden" name="action" value="save-preferences">
-            <label class="settings-checkbox-field">
-                <input type="hidden" name="confirm_settings_save" value="0">
-                <input type="checkbox" name="confirm_settings_save" value="1" <?= $confirmSettingsSave ? 'checked' : '' ?>>
-                <span>
-                    <strong>Confirm before saving Settings changes</strong>
-                    <small>Ask for confirmation before saving changes on this Settings page.</small>
-                </span>
-            </label>
-            <div class="room-form-actions settings-form-actions">
-                <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Save Preferences</span></button>
-                <a class="room-button room-button-secondary" href="settings.php#system-preferences">Cancel</a>
+        <form method="post" action="settings.php#payment-configuration" enctype="multipart/form-data" class="room-form settings-form" data-settings-form>
+            <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken) ?>">
+            <input type="hidden" name="action" value="save-payment-configuration">
+            <div class="room-form-grid">
+                <label class="room-field"><span>Official GCash account name</span><input name="gcash_account_name" maxlength="150" value="<?= $escape($paymentConfiguration['gcash_account_name']) ?>"></label>
+                <label class="room-field"><span>Official GCash mobile number</span><input type="tel" name="gcash_account_number" maxlength="15" value="<?= $escape($paymentConfiguration['gcash_account_number']) ?>"></label>
+                <label class="room-field"><span>Cash payment instructions</span><textarea name="cash_instructions" rows="4" maxlength="1000"><?= $escape($paymentConfiguration['cash_instructions']) ?></textarea></label>
+                <label class="room-field"><span>GCash payment instructions</span><textarea name="gcash_instructions" rows="4" maxlength="1000"><?= $escape($paymentConfiguration['gcash_instructions']) ?></textarea></label>
             </div>
+            <div class="settings-qr" data-qr-editor data-max-bytes="<?= StudentProfileImage::MAX_BYTES ?>">
+                <div>
+                    <strong>Official GCash QR code</strong>
+                    <p class="room-muted">Optional · JPG, PNG, or WebP · up to 2 MB</p>
+                </div>
+                <div class="settings-qr-media">
+                    <button class="room-photo-add settings-qr-upload" type="button" data-qr-add <?= $paymentConfiguration['has_qr'] ? 'hidden' : '' ?>>
+                        <?= icon('add', 22) ?><span>Upload QR</span>
+                    </button>
+                    <div class="room-admin-photo-card settings-qr-preview" data-qr-preview <?= $paymentConfiguration['has_qr'] ? '' : 'hidden' ?>>
+                        <img <?= $paymentConfiguration['has_qr'] ? 'src="../students/payment_image.php?kind=qr"' : '' ?> alt="Official GCash QR code preview">
+                        <details class="room-photo-menu">
+                            <summary aria-label="GCash QR code actions"><?= icon('more', 16) ?></summary>
+                            <div class="room-photo-options">
+                                <button type="button" data-qr-replace>Replace QR</button>
+                                <button type="button" data-qr-remove>Remove QR</button>
+                            </div>
+                        </details>
+                    </div>
+                </div>
+                <input type="file" accept="image/jpeg,image/png,image/webp" data-qr-picker hidden>
+                <input type="file" name="gcash_qr" data-qr-file hidden>
+                <input type="checkbox" name="remove_qr" value="1" data-qr-removal hidden>
+                <p class="room-muted settings-qr-status" data-qr-status role="status"></p>
+            </div>
+            <?php if ($paymentConfiguration['has_qr']): ?>
+                <p class="room-muted">Changing the account number clears the current QR code unless you upload its replacement.</p>
+            <?php endif; ?>
         </form>
-
     </section>
+    <dialog class="record-dialog settings-password-dialog" data-settings-confirm aria-labelledby="settings-confirm-title">
+        <section class="panel room-context-panel">
+            <h2 id="settings-confirm-title">Save Changes?</h2>
+            <p data-settings-confirm-message></p>
+            <form method="dialog" class="room-form-actions settings-form-actions">
+                <button class="room-button room-button-secondary" type="submit" value="cancel" autofocus>Cancel</button>
+                <button class="room-button room-button-primary" type="submit" value="save"><?= icon('check', 16) ?><span>Save Changes</span></button>
+            </form>
+        </section>
+    </dialog>
 </div>
+<script src="../public/js/settings-qr.js?v=<?= filemtime(__DIR__ . '/../public/js/settings-qr.js') ?>" defer></script>
 
 <?php include __DIR__ . '/../partials/footer.php'; ?>

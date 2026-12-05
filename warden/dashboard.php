@@ -14,36 +14,21 @@ require_login('admin');
    DASHBOARD DATA
 ========================================= */
 
-$stats = [
-    [
-        'color' => 'sky',
-        'icon' => 'rooms',
-        'label' => 'Vacant beds',
-        'value' => '0 / 0'
-    ],
-    [
-        'color' => 'lime',
-        'icon' => 'requests',
-        'label' => 'Pending requests',
-        'value' => '0'
-    ],
-    [
-        'color' => 'lavender',
-        'icon' => 'students',
-        'label' => 'Total students',
-        'value' => '0'
-    ],
-];
-
 $connection = Database::connect();
 $roomStats = Room::getStats($connection);
-$stats[0]['value'] = $roomStats['vacant_beds'] . ' / ' . $roomStats['total_beds'];
 $studentStats = Student::getStats($connection);
-$stats[2]['label'] = 'Student accounts';
-$stats[2]['value'] = $studentStats['total_accounts'];
 $bookingStats = Booking::getStats($connection);
-$stats[1]['value'] = $bookingStats['pending_requests'];
+$stats = [
+    ['color' => 'sky', 'icon' => 'rooms', 'label' => 'Total Rooms', 'value' => $roomStats['total_rooms']],
+    ['color' => 'mint', 'icon' => 'rooms', 'label' => 'Occupied Beds', 'value' => $roomStats['verified_occupied_beds'] . ' / ' . $roomStats['total_beds']],
+    ['color' => 'lime', 'icon' => 'requests', 'label' => 'Pending Requests', 'value' => $bookingStats['pending_requests']],
+    ['color' => 'lavender', 'icon' => 'students', 'label' => 'Student Accounts', 'value' => $studentStats['total_accounts']],
+];
 $paymentStats = Payment::getStats($connection);
+$overdueRentBalances = count(array_filter(
+    Payment::getMonthlySummaries($connection, Payment::currentBillingMonth($connection)),
+    static fn(array $summary): bool => $summary['is_overdue']
+));
 $totalCollected = (float) $paymentStats['total_collected'];
 $paidCount = (int) $paymentStats['paid_payments'];
 $pendingCount = (int) $paymentStats['pending_payments'] + (int) $paymentStats['overdue_payments'];
@@ -68,32 +53,41 @@ if (!$chartStartDate) {
     throw new UnexpectedValueException('The dashboard chart start date could not be calculated.');
 }
 $chartEndDate = $chartStartDate->modify('+8 months')->format('Y-m-d');
-$joinedQuery = $connection->prepare(
-    'SELECT DATE_FORMAT(created_at, \'%Y-%m\') AS month_key, COUNT(*) AS total
-     FROM users
-     WHERE role = \'student\' AND created_at >= :start_date AND created_at < :end_date
-     GROUP BY DATE_FORMAT(created_at, \'%Y-%m\')'
-);
-$joinedQuery->execute(['start_date' => $chartStart, 'end_date' => $chartEndDate]);
-$joinedByMonth = array_column($joinedQuery->fetchAll(), 'total', 'month_key');
-$leftQuery = $connection->prepare(
-    'SELECT DATE_FORMAT(move_out_date, \'%Y-%m\') AS month_key, COUNT(*) AS total
-     FROM students
-     WHERE residency_status IN (\'Inactive\', \'Moved Out\')
-       AND move_out_date >= :start_date AND move_out_date < :end_date
-       AND move_out_date <= CURDATE()
-     GROUP BY DATE_FORMAT(move_out_date, \'%Y-%m\')'
-);
-$leftQuery->execute(['start_date' => $chartStart, 'end_date' => $chartEndDate]);
-$leftByMonth = array_column($leftQuery->fetchAll(), 'total', 'month_key');
+$movementQuery = $connection->prepare(<<<'SQL'
+    SELECT DATE_FORMAT(event_date, '%Y-%m') AS month_key, movement, COUNT(*) AS total
+    FROM (
+        SELECT effective_date AS event_date,
+            IF(new_status = 'Moved Out', 'left', 'joined') AS movement
+        FROM student_residency_history
+        WHERE (new_status = 'Moved Out' AND COALESCE(old_status, '') NOT IN ('Moved Out', 'Inactive'))
+           OR (new_status IN ('Active', 'Active Resident') AND COALESCE(old_status, '') NOT IN ('Active', 'Active Resident'))
+        UNION ALL
+        SELECT s.move_in_date, 'joined' FROM students s
+        WHERE s.residency_status IN ('Active', 'Active Resident', 'Moved Out', 'Inactive')
+          AND NOT EXISTS (SELECT 1 FROM student_residency_history h
+              WHERE h.student_id = s.student_id AND h.new_status IN ('Active', 'Active Resident'))
+        UNION ALL
+        SELECT s.move_out_date, 'left' FROM students s
+        WHERE s.residency_status IN ('Moved Out', 'Inactive')
+          AND NOT EXISTS (SELECT 1 FROM student_residency_history h
+              WHERE h.student_id = s.student_id AND h.new_status = 'Moved Out')
+    ) AS events
+    WHERE event_date >= :start_date AND event_date < :end_date AND event_date <= CURDATE()
+    GROUP BY month_key, movement
+    SQL);
+$movementQuery->execute(['start_date' => $chartStart, 'end_date' => $chartEndDate]);
+$movementByMonth = [];
+foreach ($movementQuery->fetchAll() as $movement) {
+    $movementByMonth[$movement['month_key']][$movement['movement']] = (int) $movement['total'];
+}
 $chartMonths = [];
 $chartMaximum = 0;
 $chartMovementTotal = 0;
 for ($monthOffset = 0; $monthOffset < 8; $monthOffset++) {
     $monthDate = $chartStartDate->modify('+' . $monthOffset . ' months');
     $monthKey = $monthDate->format('Y-m');
-    $joined = (int) ($joinedByMonth[$monthKey] ?? 0);
-    $left = (int) ($leftByMonth[$monthKey] ?? 0);
+    $joined = (int) ($movementByMonth[$monthKey]['joined'] ?? 0);
+    $left = (int) ($movementByMonth[$monthKey]['left'] ?? 0);
     $chartMonths[] = ['label' => $monthDate->format('M'), 'joined' => $joined, 'left' => $left];
     $chartMaximum = max($chartMaximum, $joined, $left);
     $chartMovementTotal += $joined + $left;
@@ -124,7 +118,7 @@ include __DIR__ . '/../partials/header.php';
 
     <!-- STATISTICS CARDS -->
     <section class="area-cards">
-        <div class="cards">
+        <div class="cards dashboard-summary-cards">
 
             <?php foreach ($stats as $stat): ?>
                 <div class="card <?= htmlspecialchars($stat['color']) ?>">
@@ -134,7 +128,7 @@ include __DIR__ . '/../partials/header.php';
                     </div>
 
                     <div class="card-info">
-                        <p><?= htmlspecialchars($stat['label']) ?></p>
+                        <p<?= $stat['label'] === 'Pending Requests' ? ' title="Pending room booking requests"' : '' ?>><?= htmlspecialchars($stat['label']) ?></p>
                         <h2><?= htmlspecialchars($stat['value']) ?></h2>
                     </div>
 
@@ -149,19 +143,19 @@ include __DIR__ . '/../partials/header.php';
 
         <div class="panel-head">
             <div>
-                <h2>Newly joined vs left</h2>
-                <p>Student movement overview</p>
+                <h2>Resident move-ins and move-outs</h2>
+                <p>Confirmed residency activity</p>
             </div>
 
             <div class="legend">
                 <span>
                     <i class="dot joined"></i>
-                    Newly joined
+                    Moved in
                 </span>
 
                 <span>
                     <i class="dot left"></i>
-                    Left
+                    Moved out
                 </span>
             </div>
         </div>
@@ -179,8 +173,8 @@ include __DIR__ . '/../partials/header.php';
                 <div class="chart-bars">
                     <?php foreach ($chartMonths as $month): ?>
                         <div class="chart-group">
-                            <div class="chart-bar joined" style="height: <?= number_format($month['joined'] / $chartScaleMaximum * 100, 2, '.', '') ?>%;" title="New student accounts: <?= number_format($month['joined']) ?>"></div>
-                            <div class="chart-bar left" style="height: <?= number_format($month['left'] / $chartScaleMaximum * 100, 2, '.', '') ?>%;" title="Former residents: <?= number_format($month['left']) ?>"></div>
+                            <div class="chart-bar joined" style="height: <?= number_format($month['joined'] / $chartScaleMaximum * 100, 2, '.', '') ?>%;" title="Move-ins: <?= number_format($month['joined']) ?>"></div>
+                            <div class="chart-bar left" style="height: <?= number_format($month['left'] / $chartScaleMaximum * 100, 2, '.', '') ?>%;" title="Move-outs: <?= number_format($month['left']) ?>"></div>
                         </div>
                     <?php endforeach; ?>
                 </div>
@@ -194,7 +188,7 @@ include __DIR__ . '/../partials/header.php';
             </div>
         </div>
 
-        <?php if ($chartMovementTotal === 0): ?><p class="empty">No student registrations or move-outs recorded in this period.</p><?php endif; ?>
+        <?php if ($chartMovementTotal === 0): ?><p class="empty">No move-ins or move-outs recorded in this period.</p><?php endif; ?>
 
     </section>
 
@@ -204,7 +198,7 @@ include __DIR__ . '/../partials/header.php';
         <div class="panel-head">
             <div>
                 <h2>Payment status</h2>
-                <p>Overview of student payments</p>
+                <p>Overdue rent balances this month: <?= number_format($overdueRentBalances) ?></p>
             </div>
         </div>
 

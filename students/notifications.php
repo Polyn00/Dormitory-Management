@@ -20,7 +20,7 @@ render_student_header(
         <div class="student-notification-history-heading">
             <div>
                 <h2>All Notifications</h2>
-                <p><?= number_format($unreadCount) ?> unread</p>
+                <p data-notification-history-count><?= number_format($unreadCount) ?> unread</p>
             </div>
             <a class="room-button room-button-secondary" href="dashboard.php">Back to Dashboard</a>
         </div>
@@ -31,12 +31,14 @@ render_student_header(
                 <ul class="student-notification-list">
                     <?php foreach ($notifications as $notification): ?>
                         <li class="student-notification-item <?= $notification['read_at'] === null ? 'is-unread' : 'is-read' ?>">
-                            <span class="student-notification-icon" aria-hidden="true"><?= icon('bell', 18) ?></span>
-                            <div class="student-notification-copy">
-                                <strong><?= $esc($notification['title']) ?></strong>
-                                <p><?= $esc($notification['message']) ?></p>
-                                <time><?= $esc($notification['created_at']) ?></time>
-                            </div>
+                            <button class="student-notification-open" type="button" data-notification-open="<?= (int) $notification['notification_id'] ?>" aria-label="Open <?= $esc($notification['title']) ?>">
+                                <span class="student-notification-icon" aria-hidden="true"><?= icon('bell', 18) ?></span>
+                                <span class="student-notification-copy">
+                                    <strong><?= $esc($notification['title']) ?></strong>
+                                    <span class="student-notification-message"><?= $esc($notification['message']) ?></span>
+                                    <time><?= $esc($notification['created_at']) ?></time>
+                                </span>
+                            </button>
                             <?php if ($notification['read_at'] === null): ?>
                                 <button class="student-notification-read" type="button" data-notification-read="<?= (int) $notification['notification_id'] ?>">Mark as read</button>
                             <?php else: ?>

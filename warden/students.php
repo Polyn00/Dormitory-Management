@@ -1,8 +1,11 @@
 <?php
+require_once __DIR__ . '/../partials/password-field.php';
 require_once __DIR__ . '/../partials/session.php';
 require_once __DIR__ . '/../partials/icons.php';
 require_once __DIR__ . '/../models/database.php';
 require_once __DIR__ . '/../models/student.php';
+require_once __DIR__ . '/../models/booking.php';
+require_once __DIR__ . '/../partials/student-education.php';
 require_once __DIR__ . '/../models/room.php';
 require_once __DIR__ . '/../models/registration_email.php';
 
@@ -40,7 +43,7 @@ $formAccount = ['username' => '', 'email_address' => ''];
 $newStudentForm = [
     'first_name' => '', 'middle_name' => '', 'last_name' => '', 'gender' => '', 'date_of_birth' => '',
     'contact_number' => '', 'email_address' => '', 'home_address' => '', 'school_name' => '',
-    'course_program' => '', 'year_level' => '', 'emergency_contact_person' => '',
+    'education_level' => '', 'course_program' => '', 'year_level' => '', 'emergency_contact_person' => '',
     'emergency_contact_relationship' => '', 'emergency_contact_number' => '',
     'occupancy_type' => '', 'room_id' => '', 'username' => '',
 ];
@@ -73,6 +76,11 @@ $reviewHighPayments = [];
 $requestedAction = $_SERVER['REQUEST_METHOD'] === 'POST'
     ? $readString($_POST, 'action')
     : $readString($_GET, 'action');
+$identityBookingId = $parseStudentId(($_SERVER['REQUEST_METHOD'] === 'POST' ? $_POST : $_GET)['review_for_booking'] ?? 0);
+$identityBooking = $identityBookingId > 0 ? Booking::find($connection, $identityBookingId) : null;
+$backToBooking = $identityBooking === null ? null : 'bookings.php?action=view&id=' . $identityBookingId;
+$identityReviewUserId = $identityBooking !== null && in_array($identityBooking['identity_status'], ['Pending verification', 'Unverified'], true)
+    ? (int) $identityBooking['identity_user_id'] : 0;
 $panelAction = $requestedAction === 'save-review'
     ? 'review'
     : (in_array($requestedAction, [
@@ -82,7 +90,6 @@ $panelAction = $requestedAction === 'save-review'
         'review',
         'create-account',
         'account-status',
-        'approve-registration',
         'reset-password',
         'add-student',
         'update-residency',
@@ -153,6 +160,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($registrationUserId < 1) {
             $errors[] = 'The pending renter registration could not be identified.';
         }
+        if ($identityBookingId > 0) {
+            if ($identityBooking === null || $registrationUserId !== (int) $identityBooking['identity_user_id']) {
+                $errors[] = 'This verification request does not match the account linked to the booking. Reload the booking and try again.';
+            } elseif ($identityReviewUserId < 1) {
+                $errors[] = 'This account is no longer eligible for verification here. Check the identity status and resolve any account conflicts before continuing.';
+            }
+        }
         if (!$identityVerified) {
             $errors[] = 'Verify the renter identity using the dormitory verification procedure before approval.';
         }
@@ -169,6 +183,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     (int) ($reviewedRegistration['registration_room_id'] ?? 0),
                     (int) $reviewedRegistration['is_active'] === 1
                 );
+                if ($backToBooking !== null) {
+                    $_SESSION['booking_flash'] = [
+                        'type' => 'success',
+                        'message' => 'Student identity verified. You can now review the booking for approval.',
+                    ];
+                    header('Location: ' . $backToBooking, true, 303);
+                    exit;
+                }
                 $_SESSION['student_flash'] = [
                     'type' => 'success',
                     'message' => 'Identity verified successfully.',
@@ -225,10 +247,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($panelAction === 'add-student') {
         $profileKeys = [
             'first_name', 'middle_name', 'last_name', 'gender', 'date_of_birth', 'contact_number', 'email_address',
-            'home_address', 'school_name', 'course_program', 'year_level', 'emergency_contact_person',
+            'home_address', 'education_level', 'school_name', 'course_program', 'year_level', 'emergency_contact_person',
             'emergency_contact_relationship', 'emergency_contact_number',             'occupancy_type', 'room_id',
         ];
         foreach ($profileKeys as $key) $newStudentForm[$key] = $readString($_POST, $key);
+        $newStudentForm['identity_verified'] = $readString($_POST, 'identity_verified');
         $newStudentForm['username'] = $readString($_POST, 'username');
         $password = $readPassword($_POST, 'password');
         $confirmPassword = $readPassword($_POST, 'confirm_password');
@@ -242,15 +265,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $password,
                     (int) $_SESSION['user_id']
                 );
-                $createdStudent = Student::getStudent($connection, $newId);
-                $emailSent = $createdStudent !== null && RegistrationEmail::sendSubmission(
+                $createdStudent = Student::find($connection, $newId);
+                $emailSent = $createdStudent !== null && RegistrationEmail::sendApproval(
                     (string) ($createdStudent['account_email'] ?? ''),
                     (string) $createdStudent['student_name'],
                     (int) $newStudentForm['room_id']
                 );
                 $_SESSION['student_flash'] = [
                     'type' => 'success',
-                    'message' => 'Customer account created with immediate portal access and pending identity verification. The selected room is only a preference. '
+                    'message' => 'Verified student account created. The selected room is only a preference. '
                         . ($emailSent
                             ? 'The registration email was accepted by the email transport for delivery.'
                             : 'The registration email could not be sent; configure email delivery.'),
@@ -314,7 +337,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $readString($_POST, 'decision_note'),
                 (int) $_SESSION['user_id']
             );
-            $_SESSION['student_flash'] = ['type' => 'success', 'message' => 'Room ' . $confirmed['room_number'] . ' is confirmed. ' . $confirmed['occupancy_type'] . ' rent is ₱' . number_format((float) $confirmed['student_monthly_rent'], 2) . ' per month.'];
+            $roomMoveInInstruction = $keptBookingId > 0
+                ? 'Use Confirm Actual Move-in in Booking Management after the student arrives.'
+                : 'Record the actual move-in in Student Records after the student arrives.';
+            $_SESSION['student_flash'] = [
+                'type' => 'success',
+                'message' => 'Room ' . $confirmed['room_number'] . ' assignment confirmed. ' . $roomMoveInInstruction,
+            ];
             header('Location: students.php', true, 303);
             exit;
         } catch (DomainException $exception) {
@@ -359,11 +388,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $username,
                     $temporaryPassword,
                     $replaceAdminLinkConfirmed,
-                    $emailAddress === '' ? null : $emailAddress
+                    $emailAddress === '' ? null : $emailAddress,
+                    (int) $_SESSION['user_id'],
+                    $readString($_POST, 'identity_verified') === 'yes'
                 );
                 $_SESSION['student_flash'] = [
                     'type' => 'success',
-                    'message' => 'Student account created and linked. Share the temporary password securely; it is not displayed or stored in plain text.',
+                    'message' => 'Verified student account created and linked. Share the temporary password securely.',
                 ];
                 header(
                     'Location: students.php?action=account-status&id=' . $studentId,
@@ -426,7 +457,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $formStudent = [
             'student_name' => $studentName,
             'contact_number' => $contactNumber,
-        ];
+        ] + StudentEducation::values($_POST);
         $formSubmitted = true;
 
         $nameLength = preg_match_all('/./us', $studentName);
@@ -455,7 +486,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $connection,
                     $studentId,
                     $studentName,
-                    $contactNumber === '' ? null : $contactNumber
+                    $contactNumber === '' ? null : $contactNumber,
+                    $_POST
                 );
                 $_SESSION['student_flash'] = [
                     'type' => 'success',
@@ -598,8 +630,8 @@ $students = Student::getStudents($connection, $search, $statusFilter);
 $pendingRegistrations = Student::getPendingPublicRegistrations($connection);
 $registrationReviewHistory = Student::getPublicRegistrationReviewHistory($connection);
 $legacyStudents = Student::getLegacyStudents($connection);
-$availableRooms = array_values(array_filter(Room::getRooms($connection), static fn(array $room): bool => $room['effective_status'] !== 'Maintenance' && (int) $room['available_beds'] > 0));
-$assignmentRooms = array_values(array_filter(Room::getRooms($connection), static fn(array $room): bool => $room['effective_status'] !== 'Maintenance'));
+$assignmentRooms = Room::getRooms($connection);
+$availableRooms = array_values(array_filter($assignmentRooms, static fn(array $room): bool => $room['effective_status'] === 'Available' && (int) $room['available_beds'] > 0));
 $pageTitle = 'Student Records';
 $pageSubtitle = 'Review student profiles, contact information, and related history.';
 $activePage = 'students';
@@ -622,6 +654,16 @@ include __DIR__ . '/../partials/header.php';
         <?php endforeach; ?>
     <?php endif; ?>
 
+    <?php if ($backToBooking !== null): ?>
+        <div class="room-notice">
+            <a href="<?= htmlspecialchars($backToBooking) ?>">Back to Booking #<?= $identityBookingId ?></a>
+            <?php if ($identityReviewUserId === 0): ?>
+                <span> · <?= htmlspecialchars($identityBooking['identity_status']) ?> · </span>
+                <a href="students.php?action=view&amp;id=<?= (int) $identityBooking['student_id'] ?>">View Student Profile</a>
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
+
     <section class="cards student-record-stats" aria-label="Student account and residency statistics">
         <article class="card sky"><div class="card-icon"><?= icon('accounts') ?></div><div class="card-info"><p>Student Accounts</p><h2><?= number_format((int) $studentStats['total_accounts']) ?></h2></div></article>
         <article class="card sky"><div class="card-icon"><?= icon('students') ?></div><div class="card-info"><p>Registered Customers</p><h2><?= number_format((int) $studentStats['registered_customers']) ?></h2></div></article>
@@ -635,19 +677,19 @@ include __DIR__ . '/../partials/header.php';
         <div class="panel-head room-list-heading">
             <div>
             <h2 id="pending-registrations-title">Pending Identity Verification</h2>
-            <p><?= number_format(count($pendingRegistrations)) ?> registration(s) require an identity decision.</p>
+            <p><?= number_format(count($pendingRegistrations)) ?> account(s) require an identity decision.</p>
             </div>
         </div>
-        <p class="room-muted">Review student registrations and verify their identity.</p>
+        <p class="room-muted">Verify student information for accounts without a recorded identity decision.</p>
         <?php if ($pendingRegistrations === []): ?>
-            <p class="room-muted">There are no renter registrations awaiting review.</p>
+            <p class="room-muted">There are no student accounts awaiting identity verification.</p>
         <?php else: ?>
             <div class="table-container">
                 <table class="room-table">
                     <thead><tr><th>Applicant</th><th>Contact information</th><th>Selected room</th><th>Account access</th><th>Registration date</th><th>Actions</th></tr></thead>
                     <tbody>
                     <?php foreach ($pendingRegistrations as $registration): ?>
-                        <tr>
+                        <tr id="registration-<?= (int) $registration['user_id'] ?>" class="notification-record-target">
                             <td>
                                 <strong><?= htmlspecialchars($registration['student_name'] ?? 'Profile needs review', ENT_QUOTES, 'UTF-8') ?></strong>
                                 <br><span class="room-muted"><?= htmlspecialchars($registration['username'], ENT_QUOTES, 'UTF-8') ?><?= $registration['student_id'] === null ? '' : ' · Student #' . (int) $registration['student_id'] ?></span>
@@ -665,23 +707,30 @@ include __DIR__ . '/../partials/header.php';
                                         <a class="room-button room-button-secondary student-review-action" href="students.php?action=view&amp;id=<?= (int) $registration['student_id'] ?>">View Profile</a>
                                         <div class="student-registration-decision-actions">
                                             <button class="room-button room-button-primary student-review-action" type="button" data-open-registration-review="approve"
+                                                <?= $identityReviewUserId === (int) $registration['user_id'] ? 'data-booking-identity-review="' . $identityBookingId . '"' : '' ?>
                                                 data-user-id="<?= (int) $registration['user_id'] ?>"
                                                 data-student-id="<?= (int) $registration['student_id'] ?>"
                                                 data-status="Pending identity verification"
+                                                data-education="<?= htmlspecialchars(json_encode(StudentEducation::summary($registration), JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8') ?>"
+                                                data-education-review="<?= StudentEducation::needsReview($registration) ? '1' : '0' ?>"
                                                 data-name="<?= htmlspecialchars($registration['student_name'] ?? 'Profile needs review', ENT_QUOTES, 'UTF-8') ?>"
                                                 data-username="<?= htmlspecialchars($registration['username'], ENT_QUOTES, 'UTF-8') ?>"
                                                 data-email="<?= htmlspecialchars($registration['email_address'] ?? '—', ENT_QUOTES, 'UTF-8') ?>"
                                                 data-contact="<?= htmlspecialchars($registration['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?>"
                                                 data-room="<?= htmlspecialchars($registration['selected_room_number'] === null ? 'No selected room' : 'Room ' . $registration['selected_room_number'], ENT_QUOTES, 'UTF-8') ?>">Approve</button>
+                                            <?php if ($registration['registration_status'] === 'Pending'): ?>
                                             <button class="room-button room-button-danger student-review-action" type="button" data-open-registration-review="reject"
                                                 data-user-id="<?= (int) $registration['user_id'] ?>"
                                                 data-student-id="<?= (int) $registration['student_id'] ?>"
                                                 data-status="Pending identity verification"
+                                                data-education="<?= htmlspecialchars(json_encode(StudentEducation::summary($registration), JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8') ?>"
+                                                data-education-review="<?= StudentEducation::needsReview($registration) ? '1' : '0' ?>"
                                                 data-name="<?= htmlspecialchars($registration['student_name'] ?? 'Profile needs review', ENT_QUOTES, 'UTF-8') ?>"
                                                 data-username="<?= htmlspecialchars($registration['username'], ENT_QUOTES, 'UTF-8') ?>"
                                                 data-email="<?= htmlspecialchars($registration['email_address'] ?? '—', ENT_QUOTES, 'UTF-8') ?>"
                                                 data-contact="<?= htmlspecialchars($registration['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?>"
                                                 data-room="<?= htmlspecialchars($registration['selected_room_number'] === null ? 'No selected room' : 'Room ' . $registration['selected_room_number'], ENT_QUOTES, 'UTF-8') ?>">Reject</button>
+                                            <?php endif; ?>
                                         </div>
                                     </div>
                                 <?php else: ?>
@@ -701,9 +750,21 @@ include __DIR__ . '/../partials/header.php';
                 <form method="post" action="students.php" class="room-form">
                     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                     <input type="hidden" name="action" value="approve-registration">
+                    <input type="hidden" name="review_for_booking" value="">
+                    <?php if ($backToBooking !== null && $requestedAction === 'approve-registration'): ?>
+                        <?php foreach ($errors as $error): ?>
+                            <p class="room-notice error" role="alert"><?= htmlspecialchars($error) ?></p>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
                     <input type="hidden" name="user_id" value="">
                     <label class="registration-identity-confirmation"><input type="checkbox" name="identity_verified" value="yes" required data-identity-decision-confirm><span>I verified this applicant’s identity.</span></label>
-                    <footer class="student-modal-footer"><button class="room-button room-button-secondary" type="button" data-registration-review-close>Cancel</button><button class="room-button room-button-primary" type="submit" data-identity-decision-submit disabled>Approve</button></footer>
+                    <footer class="student-modal-footer">
+                        <?php if ($backToBooking !== null): ?>
+                            <a class="room-button room-button-secondary" data-identity-back-to-booking href="<?= htmlspecialchars($backToBooking) ?>" hidden>Back to Booking</a>
+                        <?php endif; ?>
+                        <button class="room-button room-button-secondary" type="button" data-registration-review-close>Cancel</button>
+                        <button class="room-button room-button-primary" type="submit" data-identity-decision-submit disabled>Verify Identity</button>
+                    </footer>
                 </form>
             </section>
         </dialog>
@@ -742,13 +803,11 @@ include __DIR__ . '/../partials/header.php';
                         <label class="room-field"><span>Middle Name (optional)</span><input name="middle_name" maxlength="100" value="<?= htmlspecialchars($newStudentForm['middle_name'], ENT_QUOTES, 'UTF-8') ?>" autocomplete="additional-name"></label>
                         <label class="room-field"><span>Last Name</span><input name="last_name" maxlength="100" value="<?= htmlspecialchars($newStudentForm['last_name'], ENT_QUOTES, 'UTF-8') ?>" autocomplete="family-name" required></label>
                         <label class="room-field"><span>Gender</span><select name="gender" required><option value="">Select gender</option><?php foreach (['Female', 'Male', 'Non-binary', 'Prefer not to say'] as $gender): ?><option value="<?= htmlspecialchars($gender, ENT_QUOTES, 'UTF-8') ?>" <?= $newStudentForm['gender'] === $gender ? 'selected' : '' ?>><?= htmlspecialchars($gender, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label>
-                        <label class="room-field"><span>Date of Birth</span><input type="date" name="date_of_birth" max="<?= htmlspecialchars($today, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($newStudentForm['date_of_birth'], ENT_QUOTES, 'UTF-8') ?>" required></label>
+                        <label class="room-field"><span>Date of Birth</span><input type="date" name="date_of_birth" data-relative-max="-1" max="<?= htmlspecialchars(DormDate::shift($today, -1), ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($newStudentForm['date_of_birth'], ENT_QUOTES, 'UTF-8') ?>" required></label>
                         <label class="room-field"><span>Contact Number</span><input name="contact_number" maxlength="20" value="<?= htmlspecialchars($newStudentForm['contact_number'], ENT_QUOTES, 'UTF-8') ?>" autocomplete="tel" required></label>
                         <label class="room-field"><span>Email Address</span><input type="email" name="email_address" maxlength="254" value="<?= htmlspecialchars($newStudentForm['email_address'], ENT_QUOTES, 'UTF-8') ?>" autocomplete="email" required></label>
                         <label class="room-field"><span>Home Address</span><input name="home_address" maxlength="500" value="<?= htmlspecialchars($newStudentForm['home_address'], ENT_QUOTES, 'UTF-8') ?>" autocomplete="street-address" required></label>
-                        <label class="room-field"><span>School / University</span><input name="school_name" maxlength="200" value="<?= htmlspecialchars($newStudentForm['school_name'], ENT_QUOTES, 'UTF-8') ?>" required></label>
-                        <label class="room-field"><span>Course / Program</span><input name="course_program" maxlength="200" value="<?= htmlspecialchars($newStudentForm['course_program'], ENT_QUOTES, 'UTF-8') ?>" required></label>
-                        <label class="room-field"><span>Year Level</span><input name="year_level" maxlength="50" value="<?= htmlspecialchars($newStudentForm['year_level'], ENT_QUOTES, 'UTF-8') ?>" placeholder="e.g. 2nd Year" required></label>
+                        <?php render_student_education_fields($newStudentForm); ?>
                     </div>
                 </fieldset>
                 <fieldset class="student-form-section">
@@ -764,7 +823,7 @@ include __DIR__ . '/../partials/header.php';
                     <p class="room-muted">This preference is not a reservation or room assignment. The customer must sign in and submit a booking request.</p>
                     <div class="student-form-grid">
                         <label class="room-field"><span>Occupancy Type</span><select name="occupancy_type" id="student-occupancy-type" required><option value="">Select occupancy type</option><?php foreach (Room::occupancyTypes() as $type): ?><option value="<?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?>" <?= $newStudentForm['occupancy_type'] === $type ? 'selected' : '' ?>><?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label>
-                        <label class="room-field"><span>Preferred Room</span><select name="room_id" id="student-room-assignment" required><option value="">Select a room preference</option><?php foreach ($availableRooms as $room): ?><option value="<?= (int) $room['room_id'] ?>" data-rent="<?= htmlspecialchars((string) $room['monthly_rent'], ENT_QUOTES, 'UTF-8') ?>" data-status="<?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?>" data-available-beds="<?= (int) $room['available_beds'] ?>" <?= $newStudentForm['room_id'] === (string) $room['room_id'] ? 'selected' : '' ?>>Room <?= htmlspecialchars($room['room_number'], ENT_QUOTES, 'UTF-8') ?> · <?= (int) $room['available_beds'] ?> bed(s) available · PHP <?= number_format((float) $room['monthly_rent'], 2) ?> full room rate</option><?php endforeach; ?></select></label>
+                        <label class="room-field"><span>Preferred Room</span><select name="room_id" id="student-room-assignment" required><option value="">Select a room preference</option><?php foreach ($assignmentRooms as $room): ?><option value="<?= (int) $room['room_id'] ?>" <?= $room['effective_status'] !== 'Available' ? 'disabled' : '' ?> data-rent="<?= htmlspecialchars((string) $room['monthly_rent'], ENT_QUOTES, 'UTF-8') ?>" data-status="<?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?>" data-available-beds="<?= (int) $room['available_beds'] ?>" data-room-capacity="<?= (int) $room['capacity'] ?>" <?= $newStudentForm['room_id'] === (string) $room['room_id'] ? 'selected' : '' ?>>Room <?= htmlspecialchars($room['room_number'], ENT_QUOTES, 'UTF-8') ?> · <?= (int) $room['available_beds'] ?> bed(s) available · <?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?> · PHP <?= number_format((float) $room['monthly_rent'], 2) ?> full room rate</option><?php endforeach; ?></select></label>
                     </div>
                     <p class="room-muted student-rent-preview" id="student-rent-preview" aria-live="polite">Any rent displayed is an estimate only and is not an agreement.</p>
                 </fieldset>
@@ -772,11 +831,15 @@ include __DIR__ . '/../partials/header.php';
                     <legend>Account Information</legend>
                     <div class="student-form-grid">
                         <label class="room-field"><span>Username</span><input name="username" minlength="3" maxlength="50" pattern="[A-Za-z0-9._-]+" value="<?= htmlspecialchars($newStudentForm['username'], ENT_QUOTES, 'UTF-8') ?>" autocomplete="username" required></label>
-                        <label class="room-field"><span>Password</span><input type="password" name="password" minlength="12" maxlength="72" autocomplete="new-password" required></label>
-                        <label class="room-field"><span>Confirm Password</span><input type="password" name="confirm_password" minlength="12" maxlength="72" autocomplete="new-password" required></label>
+                        <?php render_password_field('student-add-password', 'password', 'Password', 'Enter a temporary password', 'new-password', ''); ?>
+                        <?php render_password_field('student-add-confirm-password', 'confirm_password', 'Confirm Password', 'Re-enter the password', 'new-password', 'student-add-password'); ?>
                     </div>
                 </fieldset>
                 <?php if ($availableRooms === []): ?><p class="room-notice error">There are currently no rooms with an available bed.</p><?php endif; ?>
+                <label class="student-registration-review-confirmation">
+                    <input type="checkbox" name="identity_verified" value="yes" <?= ($newStudentForm['identity_verified'] ?? '') === 'yes' ? 'checked' : '' ?> required>
+                    <span>I verified this student’s identity and information.</span>
+                </label>
                 <div class="room-form-actions student-modal-actions"><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button><button class="room-button room-button-primary" type="submit" <?= $availableRooms === [] ? 'disabled' : '' ?>>Create Student</button></div>
             </form>
         </section>
@@ -1024,28 +1087,8 @@ include __DIR__ . '/../partials/header.php';
                                     value="<?= htmlspecialchars($formAccount['email_address'], ENT_QUOTES, 'UTF-8') ?>">
                                 <small class="room-muted">Can also be used to sign in.</small>
                             </label>
-                            <label class="room-field" for="student-account-password">
-                                <span>Temporary Password</span>
-                                <input
-                                    id="student-account-password"
-                                    name="temporary_password"
-                                    type="password"
-                                    minlength="12"
-                                    maxlength="72"
-                                    autocomplete="new-password"
-                                    required>
-                            </label>
-                            <label class="room-field" for="student-account-confirm-password">
-                                <span>Confirm Temporary Password</span>
-                                <input
-                                    id="student-account-confirm-password"
-                                    name="confirm_password"
-                                    type="password"
-                                    minlength="12"
-                                    maxlength="72"
-                                    autocomplete="new-password"
-                                    required>
-                            </label>
+                            <?php render_password_field('student-account-password', 'temporary_password', 'Temporary Password', 'Enter a temporary password', 'new-password', ''); ?>
+                            <?php render_password_field('student-account-confirm-password', 'confirm_password', 'Confirm Temporary Password', 'Re-enter the password', 'new-password', 'student-account-password'); ?>
                         </div>
 
                         <?php if ($hasAdministratorLink): ?>
@@ -1060,6 +1103,10 @@ include __DIR__ . '/../partials/header.php';
                             </label>
                         <?php endif; ?>
 
+                        <label class="student-account-link-confirm">
+                            <input type="checkbox" name="identity_verified" value="yes" required>
+                            <span>I verified this student’s identity and information.</span>
+                        </label>
                         <div class="room-form-actions">
                             <button class="room-button room-button-primary" type="submit">
                                 <?= icon('accounts') ?><span>Create Account</span>
@@ -1152,28 +1199,8 @@ include __DIR__ . '/../partials/header.php';
                         <input type="hidden" name="student_id" value="<?= (int) $selectedStudent['student_id'] ?>">
 
                         <div class="room-form-grid">
-                            <label class="room-field" for="student-reset-password">
-                                <span>New Temporary Password</span>
-                                <input
-                                    id="student-reset-password"
-                                    name="temporary_password"
-                                    type="password"
-                                    minlength="12"
-                                    maxlength="72"
-                                    autocomplete="new-password"
-                                    required>
-                            </label>
-                            <label class="room-field" for="student-reset-confirm-password">
-                                <span>Confirm New Password</span>
-                                <input
-                                    id="student-reset-confirm-password"
-                                    name="confirm_password"
-                                    type="password"
-                                    minlength="12"
-                                    maxlength="72"
-                                    autocomplete="new-password"
-                                    required>
-                            </label>
+                            <?php render_password_field('student-reset-password', 'temporary_password', 'New Temporary Password', 'Enter a new temporary password', 'new-password', ''); ?>
+                            <?php render_password_field('student-reset-confirm-password', 'confirm_password', 'Confirm New Password', 'Re-enter the password', 'new-password', 'student-reset-password'); ?>
                         </div>
 
                         <div class="room-form-actions">
@@ -1192,7 +1219,7 @@ include __DIR__ . '/../partials/header.php';
                 <div class="panel-head">
                     <div>
                         <h2 id="student-edit-title">Edit Student #<?= (int) $selectedStudent['student_id'] ?></h2>
-                        <p>Only the student name and contact number are editable here.</p>
+                        <p>Update the student’s name, contact number, and academic information.</p>
                     </div>
                     <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button>
                 </div>
@@ -1228,6 +1255,13 @@ include __DIR__ . '/../partials/header.php';
                         </label>
                     </div>
 
+                    <?php $academicReview = StudentEducation::needsReview($selectedStudent); ?>
+                    <?php if ($academicReview): ?>
+                        <?php render_student_education_summary($selectedStudent); ?>
+                        <p class="room-muted">Complete all four fields to replace the existing academic information, or leave them blank to keep it for review.</p>
+                    <?php endif; ?>
+                    <?php render_student_education_fields($formSubmitted ? $formStudent : ($academicReview ? [] : $selectedStudent), !$academicReview); ?>
+
                     <div class="room-form-actions">
                         <button class="room-button room-button-primary" type="submit">
                             <?= icon('check') ?><span>Save Student Profile</span>
@@ -1257,7 +1291,7 @@ include __DIR__ . '/../partials/header.php';
                 <div class="student-modal-body">
                     <section id="student-panel-personal" class="student-tab-panel" role="tabpanel" aria-labelledby="student-tab-personal"><div class="student-detail-grid">
                         <section class="student-detail-subsection"><h3>Personal Information</h3><dl><div><dt>Gender</dt><dd><?= htmlspecialchars($selectedStudent['gender'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Date of birth</dt><dd><?= htmlspecialchars($selectedStudent['date_of_birth'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Contact number</dt><dd><?= htmlspecialchars($selectedStudent['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Email address</dt><dd><?= htmlspecialchars($selectedStudent['email_address'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div class="student-detail-wide"><dt>Home address</dt><dd><?= htmlspecialchars($selectedStudent['home_address'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div></dl></section>
-                        <section class="student-detail-subsection"><h3>Academic Information</h3><dl><div><dt>School / University</dt><dd><?= htmlspecialchars($selectedStudent['school_name'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Course / Program</dt><dd><?= htmlspecialchars($selectedStudent['course_program'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Year level</dt><dd><?= htmlspecialchars($selectedStudent['year_level'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div></dl></section>
+                        <section class="student-detail-subsection"><h3>Academic Information</h3><?php render_student_education_summary($selectedStudent); ?></section>
                         <section class="student-detail-subsection"><h3>Emergency Contact</h3><dl><div><dt>Contact person</dt><dd><?= htmlspecialchars($selectedStudent['emergency_contact_person'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Relationship</dt><dd><?= htmlspecialchars($selectedStudent['emergency_contact_relationship'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Contact number</dt><dd><?= htmlspecialchars($selectedStudent['emergency_contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div></dl></section>
                         <section class="student-detail-subsection"><h3>Account Information</h3><dl><div><dt>Username</dt><dd><?= htmlspecialchars($selectedStudent['account_username'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Account email</dt><dd><?= htmlspecialchars($selectedStudent['account_email'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div><div><dt>Account access</dt><dd><?= !empty($selectedStudent['account_is_active']) ? 'Active' : 'Disabled' ?></dd></div><div><dt>Identity verification</dt><dd><?= htmlspecialchars(match ($selectedStudent['account_registration_status'] ?? null) { 'Pending' => 'Pending', 'Approved' => 'Verified', 'Rejected' => 'Rejected', default => 'Not recorded' }, ENT_QUOTES, 'UTF-8') ?></dd></div><?php if (($selectedStudent['account_registration_status'] ?? null) === 'Rejected' && !empty($selectedStudent['account_rejection_reason'])): ?><div class="student-detail-wide"><dt>Rejection reason</dt><dd><?= nl2br(htmlspecialchars($selectedStudent['account_rejection_reason'], ENT_QUOTES, 'UTF-8')) ?></dd></div><?php endif; ?></dl></section>
                     </div></section>
@@ -1274,9 +1308,9 @@ include __DIR__ . '/../partials/header.php';
             <?php if ($panelAction === 'confirm-room-assignment'): ?>
             <form method="post" action="students.php" class="student-workflow-form"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="workflow_token" value="<?= htmlspecialchars($workflowSubmissionToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="action" value="confirm-room-assignment"><input type="hidden" name="student_id" value="<?= (int) $selectedStudent['student_id'] ?>"><div class="student-modal-body">
                 <div class="student-assignment-note"><strong><?= $roomAssignmentState['under_review'] ? 'Conflicting room details' : 'Current room assignment' ?></strong><p>Current profile: <?= htmlspecialchars($selectedStudent['room_number'] ?? 'No room', ENT_QUOTES, 'UTF-8') ?>. <?php foreach ($roomAssignmentState['conflicts'] as $assignmentConflict): ?>Approved booking: <?= htmlspecialchars($assignmentConflict['room_number'] ?? ('Room #' . $assignmentConflict['room_id']), ENT_QUOTES, 'UTF-8') ?>. <?php endforeach; ?><?= $roomAssignmentState['under_review'] ? 'Review the records and confirm the correct arrangement.' : 'Confirm updated room and rental details only when verified.' ?></p></div>
-                <div class="student-workflow-grid"><label class="room-field"><span>Confirmed room</span><select name="room_id" id="confirm-room-id" required><option value="">Select room</option><?php foreach ($assignmentRooms as $assignmentRoom): ?><option value="<?= (int) $assignmentRoom['room_id'] ?>" data-monthly-rent="<?= htmlspecialchars((string) $assignmentRoom['monthly_rent'], ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($assignmentRoom['room_number'], ENT_QUOTES, 'UTF-8') ?> · ₱<?= number_format((float) $assignmentRoom['monthly_rent'], 2) ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Booking decision</span><select name="retained_booking_id" id="confirm-retained-booking" required><option value="0">No booking retained</option><?php foreach ($bookingHistory as $booking): if ($booking['booking_status'] !== 'Approved') continue; ?><option value="<?= (int) $booking['booking_id'] ?>" data-room-id="<?= (int) $booking['room_id'] ?>" data-check-in="<?= htmlspecialchars($booking['check_in_date'] ?? $booking['booking_date'], ENT_QUOTES, 'UTF-8') ?>" data-check-out="<?= htmlspecialchars($booking['check_out_date'] ?? '', ENT_QUOTES, 'UTF-8') ?>">Retain booking #<?= (int) $booking['booking_id'] ?> · Room <?= htmlspecialchars($booking['room_number'] ?? ('#' . $booking['room_id']), ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Occupancy type</span><select name="occupancy_type" id="confirm-occupancy-type" required><option value="">Select</option><?php foreach (Room::occupancyTypes() as $type): ?><option value="<?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Move-in date</span><input name="check_in_date" type="date" required></label><label class="room-field"><span>Expected move-out</span><input name="check_out_date" type="date"></label><label class="room-field"><span>Calculated monthly rent</span><output id="confirm-rent-preview" class="room-resolution-rent">Select room and occupancy</output></label><label class="room-field student-detail-wide"><span>Resolution note</span><textarea name="decision_note" rows="2" minlength="10" maxlength="500" required></textarea></label><label class="student-room-conflict-confirm student-detail-wide" id="confirm-cancel-overlap-wrap" hidden><input type="checkbox" name="cancel_other_approved_bookings" value="yes"> I confirm overlapping approved bookings may be cancelled. History will be retained.</label></div></div><footer class="student-modal-footer"><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button><button class="room-button room-button-primary" type="submit">Confirm Assignment</button></footer></form>
-            <?php elseif ($panelAction === 'update-residency'): ?><form method="post" action="students.php" class="student-workflow-form"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="workflow_token" value="<?= htmlspecialchars($workflowSubmissionToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="action" value="update-residency"><input type="hidden" name="student_id" value="<?= (int) $selectedStudent['student_id'] ?>"><div class="student-modal-body"><p class="student-current-value">Current status: <strong><?= htmlspecialchars(Student::residencyLabel($selectedStudent['residency_status'] ?? null), ENT_QUOTES, 'UTF-8') ?></strong></p><div class="student-workflow-grid"><label class="room-field"><span>Residency status</span><select name="residency_status" required><option value="">Select status</option><?php foreach (Student::residencyStatuses() as $status): ?><option value="<?= htmlspecialchars($status, ENT_QUOTES, 'UTF-8') ?>" <?= $selectedStudent['residency_status'] === $status ? 'selected' : '' ?>><?= htmlspecialchars($status === 'Active Resident' ? 'Active resident — confirm move-in' : Student::residencyLabel($status), ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Actual move-in / effective date</span><input type="date" name="effective_date" value="<?= htmlspecialchars($today, ENT_QUOTES, 'UTF-8') ?>" required></label></div></div><footer class="student-modal-footer"><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button><button class="room-button room-button-primary" type="submit">Confirm Status</button></footer></form>
-            <?php else: ?><form method="post" action="students.php" class="student-workflow-form"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="workflow_token" value="<?= htmlspecialchars($workflowSubmissionToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="action" value="update-rental-agreement"><input type="hidden" name="student_id" value="<?= (int) $selectedStudent['student_id'] ?>"><div class="student-modal-body"><p class="student-current-value">Assigned room: <strong><?= htmlspecialchars($selectedStudent['room_number'] ?? 'Not confirmed', ENT_QUOTES, 'UTF-8') ?></strong> · Current agreement: <strong><?= htmlspecialchars($selectedStudent['occupancy_type'] ?? 'Not confirmed', ENT_QUOTES, 'UTF-8') ?></strong> · <strong><?= $selectedStudent['agreed_monthly_rent'] === null ? 'Rent not confirmed' : '₱' . number_format((float) $selectedStudent['agreed_monthly_rent'], 2) . '/month' ?></strong></p><div class="student-workflow-grid"><label class="room-field"><span>New occupancy type</span><select name="occupancy_type" id="rental-occupancy-type" required><option value="">Select occupancy type</option><?php foreach (Room::occupancyTypes() as $type): ?><option value="<?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?>" <?= $selectedStudent['occupancy_type'] === $type ? 'selected' : '' ?>><?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Effective date</span><input type="date" name="effective_date" value="<?= htmlspecialchars($today, ENT_QUOTES, 'UTF-8') ?>" required></label><div class="room-field"><span>Recalculated monthly rent</span><output id="rental-rent-preview" class="room-resolution-rent" data-room-rate="<?= htmlspecialchars((string) ($assignedRoomDetails['monthly_rent'] ?? ''), ENT_QUOTES, 'UTF-8') ?>"><?= $assignedRoomDetails === null ? 'Room rate unavailable' : 'Select occupancy type' ?></output></div></div><p class="room-muted">Existing bills and payments remain unchanged.</p></div><footer class="student-modal-footer"><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button><button class="room-button room-button-primary" type="submit" <?= $assignedRoomDetails === null ? 'disabled' : '' ?>>Save Changes</button></footer></form><?php endif; ?>
+                <div class="student-workflow-grid"><label class="room-field"><span>Confirmed room</span><select name="room_id" id="confirm-room-id" required><option value="">Select room</option><?php foreach ($assignmentRooms as $assignmentRoom): ?><option value="<?= (int) $assignmentRoom['room_id'] ?>" data-monthly-rent="<?= htmlspecialchars((string) $assignmentRoom['monthly_rent'], ENT_QUOTES, 'UTF-8') ?>" data-room-capacity="<?= (int) $assignmentRoom['capacity'] ?>" <?= $assignmentRoom['effective_status'] === 'Maintenance' ? 'disabled' : '' ?>><?= htmlspecialchars($assignmentRoom['room_number'], ENT_QUOTES, 'UTF-8') ?> · ₱<?= number_format((float) $assignmentRoom['monthly_rent'], 2) ?> · <?= htmlspecialchars($assignmentRoom['effective_status'], ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Booking decision</span><select name="retained_booking_id" id="confirm-retained-booking" required><option value="0">No booking retained</option><?php foreach ($bookingHistory as $booking): if ($booking['booking_status'] !== 'Approved') continue; ?><option value="<?= (int) $booking['booking_id'] ?>" data-room-id="<?= (int) $booking['room_id'] ?>" data-check-in="<?= htmlspecialchars($booking['check_in_date'] ?? $booking['booking_date'], ENT_QUOTES, 'UTF-8') ?>" data-check-out="<?= htmlspecialchars($booking['check_out_date'] ?? '', ENT_QUOTES, 'UTF-8') ?>">Retain booking #<?= (int) $booking['booking_id'] ?> · Room <?= htmlspecialchars($booking['room_number'] ?? ('#' . $booking['room_id']), ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Occupancy type</span><select name="occupancy_type" id="confirm-occupancy-type" required><option value="">Select</option><?php foreach (Room::occupancyTypes() as $type): ?><option value="<?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Move-in date</span><input name="check_in_date" type="date" data-relative-min="0" min="<?= $today ?>" required></label><label class="room-field"><span>Expected move-out</span><input name="check_out_date" type="date" data-relative-min="1" min="<?= DormDate::shift($today, 1) ?>" data-date-after="check_in_date"></label><label class="room-field"><span>Calculated monthly rent</span><output id="confirm-rent-preview" class="room-resolution-rent">Select room and occupancy</output></label><label class="room-field student-detail-wide"><span>Resolution note</span><textarea name="decision_note" rows="2" minlength="10" maxlength="500" required></textarea></label><label class="student-room-conflict-confirm student-detail-wide" id="confirm-cancel-overlap-wrap" hidden><input type="checkbox" name="cancel_other_approved_bookings" value="yes"> I confirm overlapping approved bookings may be cancelled. History will be retained.</label></div></div><footer class="student-modal-footer"><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button><button class="room-button room-button-primary" type="submit">Confirm Assignment</button></footer></form>
+            <?php elseif ($panelAction === 'update-residency'): ?><form method="post" action="students.php" class="student-workflow-form"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="workflow_token" value="<?= htmlspecialchars($workflowSubmissionToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="action" value="update-residency"><input type="hidden" name="student_id" value="<?= (int) $selectedStudent['student_id'] ?>"><div class="student-modal-body"><p class="student-current-value">Current status: <strong><?= htmlspecialchars(Student::residencyLabel($selectedStudent['residency_status'] ?? null), ENT_QUOTES, 'UTF-8') ?></strong></p><div class="student-workflow-grid"><label class="room-field"><span>Residency status</span><select name="residency_status" id="residency-status-date-source" required><option value="">Select status</option><?php foreach (Student::residencyStatuses() as $status): ?><option value="<?= htmlspecialchars($status, ENT_QUOTES, 'UTF-8') ?>" <?= $selectedStudent['residency_status'] === $status ? 'selected' : '' ?>><?= htmlspecialchars($status === 'Active Resident' ? 'Active resident — confirm move-in' : Student::residencyLabel($status), ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Actual move-in / effective date</span><input type="date" name="effective_date" min="<?= htmlspecialchars(Student::latestActualResidencyDate($connection, (int) $selectedStudent['student_id']) ?? '') ?>" max="<?= $today ?>" data-status-source="residency-status-date-source" data-residency-date data-move-in="<?= htmlspecialchars($selectedStudent['move_in_date'] ?? '') ?>" value="<?= htmlspecialchars($today, ENT_QUOTES, 'UTF-8') ?>" required></label></div></div><footer class="student-modal-footer"><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button><button class="room-button room-button-primary" type="submit">Confirm Status</button></footer></form>
+            <?php else: ?><form method="post" action="students.php" class="student-workflow-form"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="workflow_token" value="<?= htmlspecialchars($workflowSubmissionToken, ENT_QUOTES, 'UTF-8') ?>"><input type="hidden" name="action" value="update-rental-agreement"><input type="hidden" name="student_id" value="<?= (int) $selectedStudent['student_id'] ?>"><div class="student-modal-body"><p class="student-current-value">Assigned room: <strong><?= htmlspecialchars($selectedStudent['room_number'] ?? 'Not confirmed', ENT_QUOTES, 'UTF-8') ?></strong> · Current agreement: <strong><?= htmlspecialchars($selectedStudent['occupancy_type'] ?? 'Not confirmed', ENT_QUOTES, 'UTF-8') ?></strong> · <strong><?= $selectedStudent['agreed_monthly_rent'] === null ? 'Rent not confirmed' : '₱' . number_format((float) $selectedStudent['agreed_monthly_rent'], 2) . '/month' ?></strong></p><div class="student-workflow-grid"><label class="room-field"><span>New occupancy type</span><select name="occupancy_type" id="rental-occupancy-type" required><option value="">Select occupancy type</option><?php foreach (Room::occupancyTypes((int) ($assignedRoomDetails['capacity'] ?? 2)) as $type): ?><option value="<?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?>" <?= $selectedStudent['occupancy_type'] === $type ? 'selected' : '' ?>><?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label><label class="room-field"><span>Effective date</span><input type="date" name="effective_date" value="<?= htmlspecialchars($today, ENT_QUOTES, 'UTF-8') ?>" required></label><div class="room-field"><span>Recalculated monthly rent</span><output id="rental-rent-preview" class="room-resolution-rent" data-room-rate="<?= htmlspecialchars((string) ($assignedRoomDetails['monthly_rent'] ?? ''), ENT_QUOTES, 'UTF-8') ?>"><?= $assignedRoomDetails === null ? 'Room rate unavailable' : 'Select occupancy type' ?></output></div></div><p class="room-muted">Existing bills and payments remain unchanged.</p></div><footer class="student-modal-footer"><button class="room-button room-button-secondary" type="button" data-record-dialog-close>Cancel</button><button class="room-button room-button-primary" type="submit" <?= $assignedRoomDetails === null ? 'disabled' : '' ?>>Save Changes</button></footer></form><?php endif; ?>
         </section></dialog>
     <?php elseif ($panelAction === 'delete' && $selectedStudent !== null): ?>
         <dialog class="record-dialog" data-open-on-load="<?= $panelAction === 'delete' ? 'true' : 'false' ?>" aria-labelledby="student-delete-title">
@@ -1430,7 +1464,7 @@ include __DIR__ . '/../partials/header.php';
                             ?>
                             <tr>
                                 <td>#<?= (int) $student['student_id'] ?></td>
-                                <td><span class="admin-student-name-cell"><?php if (!empty($student['profile_picture_path'])): ?><img src="../students/profile_image.php?student_id=<?= (int) $student['student_id'] ?>" alt="" class="admin-student-list-photo"><?php else: ?><?php $rowInitials = ''; foreach (array_slice(preg_split('/\s+/', trim((string) $student['student_name']), -1, PREG_SPLIT_NO_EMPTY) ?: [], 0, 2) as $initialPart) $rowInitials .= strtoupper(substr($initialPart, 0, 1)); ?><span class="admin-student-list-photo admin-student-profile-initials" aria-hidden="true"><?= htmlspecialchars($rowInitials ?: 'S', ENT_QUOTES, 'UTF-8') ?></span><?php endif; ?><strong><?= htmlspecialchars($student['student_name'], ENT_QUOTES, 'UTF-8') ?></strong></span></td>
+                                <td><span class="admin-student-name-cell"><?php if (!empty($student['profile_picture_path'])): ?><img src="../students/profile_image.php?student_id=<?= (int) $student['student_id'] ?>" alt="" class="admin-student-list-photo"><?php else: ?><?php $rowInitials = ''; foreach (array_slice(preg_split('/\s+/', trim((string) $student['student_name']), -1, PREG_SPLIT_NO_EMPTY) ?: [], 0, 2) as $initialPart) $rowInitials .= strtoupper(substr($initialPart, 0, 1)); ?><span class="admin-student-list-photo admin-student-profile-initials" aria-hidden="true"><?= htmlspecialchars($rowInitials ?: 'S', ENT_QUOTES, 'UTF-8') ?></span><?php endif; ?><strong><?= htmlspecialchars($student['student_name'], ENT_QUOTES, 'UTF-8') ?></strong></span><?php if (StudentEducation::needsReview($student)): ?><div class="room-muted">Academic information needs review</div><?php endif; ?></td>
                                 <td><?= htmlspecialchars($student['contact_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($student['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><span class="student-residency-badge <?= $residencyStatusClass ?>"><?= htmlspecialchars($residencyLabel, ENT_QUOTES, 'UTF-8') ?></span></td>
@@ -1471,7 +1505,7 @@ include __DIR__ . '/../partials/header.php';
                                         data-url-account-status="students.php?action=account-status&amp;id=<?= (int) $student['student_id'] ?>"
                                         data-url-update-residency="students.php?action=update-residency&amp;id=<?= (int) $student['student_id'] ?>"
                                         data-url-update-rental-agreement="students.php?action=update-rental-agreement&amp;id=<?= (int) $student['student_id'] ?>"
-                                        <?php if ($studentReview === null || $identityStatus !== 'Needs Further Review'): ?>
+                                        <?php if ($studentReview === null || $duplicateReviewStatus !== 'Needs Further Review'): ?>
                                             data-url-edit="students.php?action=edit&amp;id=<?= (int) $student['student_id'] ?>"
                                         <?php endif; ?>
                                         <?php if ($studentReview === null): ?>
@@ -1508,6 +1542,7 @@ include __DIR__ . '/../partials/header.php';
         <summary class="admin-review-summary">
             <span><strong>Registration Review History</strong><small>Past identity decisions with reasons and reviewer details.</small></span>
             <span class="admin-review-count"><?= number_format(count($registrationReviewHistory)) ?> records</span>
+            <?php include __DIR__ . '/../partials/admin-review-toggle.php'; ?>
         </summary>
         <div class="admin-review-content">
             <?php if ($registrationReviewHistory === []): ?>
@@ -1539,6 +1574,7 @@ include __DIR__ . '/../partials/header.php';
         <summary class="admin-review-summary">
             <span><strong id="legacy-students-title">Legacy Records &amp; Account Conflicts</strong><small>Review links without automatically merging accounts or history.</small></span>
             <span class="admin-review-count"><?= number_format(count($legacyStudents)) ?> unresolved</span>
+            <?php include __DIR__ . '/../partials/admin-review-toggle.php'; ?>
         </summary>
         <div class="admin-review-content">
             <?php if ($legacyStudents === []): ?>
@@ -1601,6 +1637,10 @@ document.addEventListener('DOMContentLoaded', () => {
             form?.reset();
             const userId = form?.querySelector('[name="user_id"]');
             if (userId) userId.value = button.dataset.userId || '';
+            const booking = form?.querySelector('[name="review_for_booking"]');
+            if (booking) booking.value = button.dataset.bookingIdentityReview || '';
+            const back = form?.querySelector('[data-identity-back-to-booking]');
+            if (back) back.hidden = !booking?.value;
             const summary = dialog.querySelector('[data-registration-applicant-summary]');
             if (summary) summary.textContent = `${button.dataset.name || 'Applicant'} · @${button.dataset.username || ''}`;
             const details = dialog.querySelector('[data-registration-applicant-details]');
@@ -1617,6 +1657,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     row.append(term, value);
                     details.append(row);
                 });
+            }
+            if (details) {
+                const education = JSON.parse(button.dataset.education || '{}');
+                if (button.dataset.educationReview === '1') education['Academic review'] = 'Academic information needs review.';
+                for (const [label, text] of Object.entries(education)) {
+                    const row = document.createElement('div');
+                    const term = document.createElement('dt');
+                    const value = document.createElement('dd');
+                    term.textContent = label;
+                    value.textContent = text || 'Not recorded';
+                    row.append(term, value);
+                    details.append(row);
+                }
             }
             const confirmation = form?.querySelector('[data-identity-decision-confirm]');
             const reason = form?.querySelector('[data-identity-rejection-reason]');
@@ -1669,13 +1722,20 @@ document.addEventListener('DOMContentLoaded', () => {
         button.addEventListener('click', () => button.closest('dialog')?.close());
     });
 
+    document.querySelector('[data-booking-identity-review]')?.click();
+
     const roomSelect = document.getElementById('confirm-room-id');
     const bookingSelect = document.getElementById('confirm-retained-booking');
     const occupancySelect = document.getElementById('confirm-occupancy-type');
     const preview = document.getElementById('confirm-rent-preview');
     const updateRent = () => {
-        const fullRent = Number(roomSelect?.selectedOptions[0]?.dataset.monthlyRent || 0);
-        const type = occupancySelect?.value;
+        if (!preview || !roomSelect || !occupancySelect) return;
+        const selectedRoom = roomSelect.selectedOptions[0];
+        const shared = occupancySelect.querySelector('option[value="Shared Room"]');
+        shared.disabled = Number(selectedRoom?.dataset.roomCapacity) === 1;
+        if (shared.disabled && shared.selected) occupancySelect.value = '';
+        const fullRent = Number(selectedRoom?.dataset.monthlyRent || 0);
+        const type = occupancySelect.value;
         preview.textContent = fullRent > 0 && type
             ? `₱${(type === 'Private Room' ? fullRent : fullRent / 2).toFixed(2)} per month (${type === 'Private Room' ? 'full room rent' : 'half of the room rent'})`
             : 'Choose a room and occupancy type';
@@ -1687,7 +1747,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     roomSelect?.addEventListener('change', updateRent);
     occupancySelect?.addEventListener('change', updateRent);
+    updateRent();
 });
 </script>
 
+<script src="../public/js/education-fields.js?v=<?= filemtime(__DIR__ . '/../public/js/education-fields.js') ?>" defer></script>
 <?php include __DIR__ . '/../partials/footer.php'; ?>

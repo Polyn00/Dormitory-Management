@@ -1,5 +1,6 @@
 <?php
-  require_once __DIR__ . '/../partials/session.php';
+  require_once __DIR__ . '/../partials/password-field.php';
+require_once __DIR__ . '/../partials/session.php';
   require_once __DIR__ . '/../models/database.php';
   require_once __DIR__ . '/_helpers.php';
 
@@ -91,7 +92,8 @@
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>Sign in | Dormitory Management System</title>
       <link rel="stylesheet" href="../public/css/login.css?v=<?= filemtime(__DIR__ . '/../public/css/login.css') ?>">
-  </head>
+      <?php include __DIR__ . '/../partials/password-assets.php'; ?>
+</head>
   <body>
 
       <main class="login-card">
@@ -129,44 +131,16 @@
                           value="<?= htmlspecialchars($username ?? '') ?>"
                           required<?= $error ? ' autofocus' : '' ?>
                       >
-                      <label for="password">Password</label>
-                      <div class="pw">
-                          <input
-                              id="password"
-                              name="password"
-                              type="password"
-                              autocomplete="current-password"
-                              placeholder="Enter your password"
-                              required
-                          >
-                          <button type="button" class="eye" id="toggle" aria-label="Show password">
-                              <svg viewBox="0 0 24 24" width="20" height="20" fill="none"
-                                  stroke="currentColor" stroke-width="2"
-                                  stroke-linecap="round" stroke-linejoin="round">
-                                  <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/>
-                                  <circle cx="12" cy="12" r="3"/>
-                              </svg>
-                          </button>
-                      </div>
+                      <?php render_password_field('password', 'password', 'Password', 'Enter your password', 'current-password'); ?>
                       <a class="forgot-link" href="forgot_password.php<?= htmlspecialchars(auth_room_query($roomId), ENT_QUOTES, 'UTF-8') ?>">Forgot password?</a>
                       <button type="submit" class="btn">Sign in</button>
                   </form>
-                  <p class="auth-switch">Don't have an account? <a href="signup.php<?= htmlspecialchars(auth_room_query($roomId), ENT_QUOTES, 'UTF-8') ?>">Sign up</a></p>
+                  <p class="auth-switch">Need a student account? <a href="../public/contact.php">Contact the dormitory administrator</a>.</p>
                   <a class="home-link" href="../index.php">Back to home</a>
               </div>
           </section>
       </main>
 
-      <script>
-          const pw = document.getElementById('password');
-          const btn = document.getElementById('toggle');
-
-          btn.addEventListener('click', () => {
-              const show = pw.type === 'password';
-              pw.type = show ? 'text' : 'password';
-              btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
-          });
-      </script>
 
   </body>
   </html>

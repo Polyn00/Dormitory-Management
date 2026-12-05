@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../partials/session.php';
 require_once __DIR__ . '/../models/database.php';
 require_once __DIR__ . '/../models/admin_notification.php';
+require_once __DIR__ . '/../models/notification_destination.php';
 
 require_login('admin');
 
@@ -45,14 +46,22 @@ try {
         $respond(['error' => 'Your session token expired. Refresh the page and try again.'], 403);
     }
 
-    if (($request['action'] ?? '') === 'mark-all-read') {
+    $action = $request['action'] ?? '';
+    $destination = null;
+    if ($action === 'mark-all-read') {
         AdminNotification::markAllRead($connection, $userId);
-    } elseif (($request['action'] ?? '') === 'mark-read') {
+    } elseif ($action === 'mark-read' || $action === 'open') {
         $notificationId = filter_var($request['notification_id'] ?? null, FILTER_VALIDATE_INT);
         if ($notificationId === false || $notificationId < 1) {
             $respond(['error' => 'Select a valid notification.'], 400);
         }
-        AdminNotification::markRead($connection, $userId, (int) $notificationId);
+        if ($action === 'open') {
+            $destination = NotificationDestination::forNotification($connection, 'admin', $userId, $notificationId);
+            if ($destination === null) {
+                $respond(['error' => 'This notification is unavailable.'], 404);
+            }
+        }
+        AdminNotification::markRead($connection, $userId, $notificationId);
     } else {
         $respond(['error' => 'The requested notification action is invalid.'], 400);
     }
@@ -60,6 +69,7 @@ try {
     $respond([
         'notifications' => AdminNotification::getForUser($connection, $userId),
         'unread_count' => AdminNotification::getUnreadCount($connection, $userId),
+        'destination' => $destination,
     ]);
 } catch (Throwable $exception) {
     error_log('Administrator portal notification request failed: ' . $exception->getMessage());

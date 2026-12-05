@@ -59,7 +59,7 @@
         }).format(date);
     }
 
-    function addNotificationItem(list, notification, readOnly) {
+    function addNotificationItem(list, notification) {
         const item = document.createElement('li');
         item.className = `student-notification-item${notification.read_at ? ' is-read' : ' is-unread'}`;
 
@@ -69,27 +69,27 @@
         const path = iconPaths[notification.notification_type] || iconPaths.Payment;
         icon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 
-        const content = document.createElement('div');
+        const openButton = document.createElement('button');
+        openButton.className = 'student-notification-open';
+        openButton.type = 'button';
+        openButton.dataset.notificationOpen = String(notification.notification_id);
+        openButton.setAttribute('aria-label', `Open ${notification.title}`);
+
+        const content = document.createElement('span');
         content.className = 'student-notification-copy';
         const title = document.createElement('strong');
         title.textContent = notification.title;
-        const message = document.createElement('p');
+        const message = document.createElement('span');
+        message.className = 'student-notification-message';
         message.textContent = notification.message;
         const time = document.createElement('time');
         const date = parseDate(notification.created_at);
         if (!Number.isNaN(date.getTime())) time.dateTime = date.toISOString();
         time.textContent = displayTimestamp(notification.created_at);
         content.append(title, message, time);
-        if (['Payment', 'Payment reminder', 'Monthly billing'].includes(notification.notification_type)) {
-            const paymentLink = document.createElement('a');
-            paymentLink.className = 'student-notification-link';
-            paymentLink.href = 'payments.php';
-            paymentLink.textContent = 'View payments';
-            content.append(paymentLink);
-        }
-
-        item.append(icon, content);
-        if (!notification.read_at && !readOnly) {
+        openButton.append(icon, content);
+        item.append(openButton);
+        if (!notification.read_at) {
             const readButton = document.createElement('button');
             readButton.className = 'student-notification-read';
             readButton.type = 'button';
@@ -106,7 +106,7 @@
         list.append(item);
     }
 
-    function renderNotifications(target, notifications, unreadOnly, readOnly) {
+    function renderNotifications(target, notifications, unreadOnly) {
         target.replaceChildren();
         const filtered = unreadOnly ? notifications.filter((item) => !item.read_at) : notifications;
         if (filtered.length === 0) {
@@ -136,7 +136,7 @@
             target.append(heading);
             const list = document.createElement('ul');
             list.className = 'student-notification-list';
-            records.forEach((record) => addNotificationItem(list, record, readOnly));
+            records.forEach((record) => addNotificationItem(list, record));
             target.append(list);
         });
     }
@@ -167,7 +167,11 @@
     }
 
     function updateBadge(count) {
+        const historyCount = document.querySelector('[data-notification-history-count]');
+        if (historyCount) historyCount.textContent = `${count.toLocaleString()} unread`;
         if (!center) return;
+        const markAll = center.querySelector('[data-notification-mark-all]');
+        if (markAll) markAll.disabled = count === 0;
         const badge = center.querySelector('[data-notification-count]');
         if (!badge) return;
         badge.hidden = count < 1;
@@ -187,9 +191,7 @@
             const payload = await request(apiUrl);
             currentNotifications = payload.notifications;
             updateBadge(payload.unread_count);
-            const markAll = center.querySelector('[data-notification-mark-all]');
-            if (markAll) markAll.disabled = payload.unread_count === 0;
-            renderNotifications(target, currentNotifications, activeFilter === 'unread', false);
+            renderNotifications(target, currentNotifications, activeFilter === 'unread');
         } catch (error) {
             showError(target, error.message);
         } finally {
@@ -201,7 +203,7 @@
         if (!historyList) return;
         try {
             const payload = await request(`${apiUrl}?history=1&page=${encodeURIComponent(historyPage)}`);
-            renderNotifications(historyList, payload.notifications, false, false);
+            renderNotifications(historyList, payload.notifications, false);
             updateBadge(payload.unread_count);
             const pager = document.querySelector('[data-notification-pagination]');
             if (pager) {
@@ -230,25 +232,49 @@
         }
     }
 
-    async function markAsRead(notificationId) {
+    async function updateNotification(button, open) {
         const csrfToken = center?.dataset.csrfToken
             || document.querySelector('[data-notification-history]')?.dataset.csrfToken
             || '';
+        button.disabled = true;
         try {
-            await request(apiUrl, {
+            const payload = await request(apiUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    action: 'mark-read',
-                    notification_id: notificationId,
+                    action: open ? 'open' : 'mark-read',
+                    notification_id: open ? button.dataset.notificationOpen : button.dataset.notificationRead,
                     csrf_token: csrfToken,
                 }),
             });
+            updateBadge(payload.unread_count);
+            if (open) {
+                const base = new URL(apiUrl, window.location.href);
+                const destination = new URL(payload.destination, base);
+                if (center) {
+                    currentNotifications = payload.notifications;
+                    renderNotifications(center.querySelector('[data-notification-items]'), currentNotifications, activeFilter === 'unread');
+                    center.querySelector('.student-notification-popover').hidden = true;
+                    center.querySelector('[data-notification-toggle]').setAttribute('aria-expanded', 'false');
+                }
+                window.location.assign(destination);
+                return;
+            }
             await Promise.all([refreshCenter(), refreshHistory()]);
         } catch (error) {
-            const target = center?.querySelector('[data-notification-items]') || historyList;
+            const target = button.closest('[data-notification-items], [data-notification-history]');
             if (target) showError(target, error.message);
+        } finally {
+            button.disabled = false;
         }
+    }
+
+    function handleNotificationClick(event) {
+        const openButton = event.target.closest('[data-notification-open]');
+        const button = openButton || event.target.closest('[data-notification-read]');
+        if (!button) return false;
+        updateNotification(button, Boolean(openButton));
+        return true;
     }
 
     if (center) {
@@ -269,17 +295,12 @@
                 renderNotifications(
                     center.querySelector('[data-notification-items]'),
                     currentNotifications,
-                    activeFilter === 'unread',
-                    false
+                    activeFilter === 'unread'
                 );
             });
         });
         center.addEventListener('click', async (event) => {
-            const readButton = event.target.closest('[data-notification-read]');
-            if (readButton) {
-                await markAsRead(readButton.dataset.notificationRead);
-                return;
-            }
+            if (handleNotificationClick(event)) return;
             if (event.target.closest('[data-notification-mark-all]')) {
                 try {
                     await request(apiUrl, {
@@ -314,10 +335,7 @@
     }
 
     if (historyList) {
-        historyList.addEventListener('click', (event) => {
-            const readButton = event.target.closest('[data-notification-read]');
-            if (readButton) markAsRead(readButton.dataset.notificationRead);
-        });
+        historyList.addEventListener('click', handleNotificationClick);
         refreshHistory();
     }
 })();

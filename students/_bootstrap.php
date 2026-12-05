@@ -41,7 +41,13 @@ $dateLabel = static function ($value): string {
     $date = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $value);
     return $date ? $date->format('M j, Y') : 'Not recorded';
 };
-function render_student_header(string $title, string $subtitle, string $active, array $menu): void
+function render_student_header(
+    string $title,
+    string $subtitle,
+    string $active,
+    array $menu,
+    bool $includeRoomExplorationStyles = false
+): void
 {
     $pageTitle = $title; $pageSubtitle = $subtitle; $activePage = $active;
     $menuItems = $menu; $navigationLabel = 'Student navigation'; $userBadgeLabel = 'STUDENT';

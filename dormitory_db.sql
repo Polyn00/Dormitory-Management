@@ -1,3 +1,4 @@
+-- DormEase clean-install base schema. The only seed rows are the public room inventory.
 -- phpMyAdmin SQL Dump
 -- version 5.2.1
 -- https://www.phpmyadmin.net/
@@ -38,14 +39,6 @@ CREATE TABLE `bookings` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
--- Dumping data for table `bookings`
---
-
-INSERT INTO `bookings` (`booking_id`, `student_id`, `room_id`, `booking_date`, `check_in_date`, `check_out_date`, `booking_status`) VALUES
-(1, 1, 1, '2026-09-20', '2026-10-01', '2027-03-31', 'Approved'),
-(2, 2, 2, '2026-10-05', '2026-11-01', '2027-04-30', 'Pending'),
-(3, 3, 3, '2026-10-10', '2026-11-15', '2027-05-15', 'Approved');
-
 -- --------------------------------------------------------
 
 --
@@ -61,14 +54,6 @@ CREATE TABLE `maintenance` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
--- Dumping data for table `maintenance`
---
-
-INSERT INTO `maintenance` (`maintenance_id`, `room_id`, `issue_description`, `request_date`, `maintenance_status`) VALUES
-(1, 1, 'Broken electric fan', '2026-10-12', 'Pending'),
-(2, 2, 'Leaking faucet', '2026-10-15', 'In Progress'),
-(3, 3, 'Damaged door lock', '2026-10-18', 'Completed');
-
 -- --------------------------------------------------------
 
 --
@@ -85,19 +70,6 @@ CREATE TABLE `payments` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
--- Dumping data for table `payments`
---
-
-INSERT INTO `payments` (`payment_id`, `student_id`, `amount`, `payment_date`, `payment_method`, `payment_status`) VALUES
-(1, 1, 2500.00, '2026-10-01', 'Cash', 'Paid'),
-(2, 2, 1500.00, '2026-10-05', 'GCash', 'Pending'),
-(3, 3, 3000.00, '2026-10-10', 'Cash', 'Overdue'),
-(4, 4, 2500.00, '2026-10-23', 'Cash', 'Pending'),
-(5, 5, 3000.00, '2026-10-23', 'GCash', 'Pending'),
-(6, 6, 2500.00, '2026-10-23', 'Cash', 'Pending'),
-(7, 7, 2500.00, '2026-10-23', 'GCash', 'Pending'),
-(8, 8, 3000.00, '2026-10-23', 'Cash', 'Pending');
-
 -- --------------------------------------------------------
 
 --
@@ -119,7 +91,14 @@ CREATE TABLE `rooms` (
 INSERT INTO `rooms` (`room_id`, `room_number`, `capacity`, `monthly_rent`, `status`) VALUES
 (1, '101', 2, 2500.00, 'Full'),
 (2, '102', 2, 2500.00, 'Available'),
-(3, '103', 3, 3000.00, 'Available');
+(3, '103', 2, 3000.00, 'Available'),
+(10, '104', 2, 2500.00, 'Available'),
+(11, '105', 2, 2500.00, 'Maintenance'),
+(12, '106', 2, 3000.00, 'Maintenance'),
+(13, '107', 2, 3000.00, 'Available'),
+(8, '108', 1, 2000.00, 'Available'),
+(9, '109', 1, 2000.00, 'Maintenance'),
+(14, '110', 1, 2000.00, 'Available');
 
 -- --------------------------------------------------------
 
@@ -136,19 +115,6 @@ CREATE TABLE `students` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
--- Dumping data for table `students`
---
-
-INSERT INTO `students` (`student_id`, `user_id`, `student_name`, `contact_number`, `room_number`) VALUES
-(1, NULL, 'Jasmine Dela Cruz', '09986412586', '105'),
-(2, NULL, 'Princess Mae Pilapil', '09113547865', '106'),
-(3, 1, 'Ana Santos', '09171234567', '101'),
-(4, NULL, 'Mark Reyes', '09281234567', '102'),
-(5, NULL, 'John Cruz', '09391234567', '103'),
-(6, NULL, 'Ana Santos', '09171234567', '101'),
-(7, NULL, 'Mark Reyes', '09281234567', '102'),
-(8, NULL, 'John Cruz', '09391234567', '103');
-
 -- --------------------------------------------------------
 
 --
@@ -165,12 +131,6 @@ CREATE TABLE `users` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
--- Dumping data for table `users`
---
-
-INSERT INTO `users` (`user_id`, `username`, `password_hash`, `role`, `is_active`, `created_at`) VALUES
-(1, 'admin', 'admin123', 'admin', 1, '2026-10-23 02:28:02');
-
 --
 -- Indexes for dumped tables
 --
@@ -244,7 +204,7 @@ ALTER TABLE `payments`
 -- AUTO_INCREMENT for table `rooms`
 --
 ALTER TABLE `rooms`
-  MODIFY `room_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=4;
+  MODIFY `room_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=15;
 
 --
 -- AUTO_INCREMENT for table `students`

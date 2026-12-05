@@ -31,7 +31,7 @@ function auth_room_return_url(PDO $connection, int $roomId): string
         return '../students/dashboard.php';
     }
 
-    $url = '../public/rooms.php?room=' . $roomId;
+    $url = '../students/rooms.php?room=' . $roomId;
     if ($room['effective_status'] === 'Available' && (int) $room['available_beds'] > 0) {
         $url .= '#request-booking';
     }

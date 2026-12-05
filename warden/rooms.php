@@ -39,7 +39,7 @@ $parseRoomId = static function ($value): int {
 };
 $formRoom = [
     'room_number' => '',
-    'capacity' => '',
+    'capacity' => '2',
     'monthly_rent' => '',
     'status' => 'Available',
     'description' => '',
@@ -59,7 +59,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             && (!is_string($_POST['add_token'] ?? null) || !hash_equals($addToken, $_POST['add_token']))) {
             $errors[] = 'This Add Room form was already used or has expired. Review the refreshed form before submitting.';
         }
-        $capacityInput = '2';
+        $capacityInput = is_string($_POST['capacity'] ?? null) ? $_POST['capacity'] : '';
         $rentInput = isset($_POST['monthly_rent']) && is_string($_POST['monthly_rent'])
             ? trim($_POST['monthly_rent'])
             : '';
@@ -100,10 +100,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Room number cannot contain control characters.';
         }
 
-        if ($panelAction === 'add' && $capacityInput !== '2') {
-            $errors[] = 'New rooms use the standard capacity of two bed spaces.';
-        } elseif (!ctype_digit($capacityInput) || (int) $capacityInput < 1 || (int) $capacityInput > 2) {
-            $errors[] = 'The stored room capacity is outside the supported range and must be reviewed.';
+        if (!in_array(filter_var($capacityInput, FILTER_VALIDATE_INT), Room::SUPPORTED_CAPACITIES, true)) {
+            $errors[] = $panelAction === 'add' ? 'Choose one or two bed spaces for the new room.'
+                : 'The stored room capacity is outside the supported range and must be reviewed.';
         }
 
         if (!preg_match('/^\d{1,8}(?:\.\d{1,2})?$/D', $rentInput)) {
@@ -137,7 +136,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'amenities' => $amenitiesInput,
             ];
 
-            $roomDetailsSaved = false;
             try {
                 if ($panelAction === 'add') {
                     Room::create($connection, $roomData);
@@ -148,23 +146,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'message' => 'Room ' . $createdRoomNumber . ' added successfully.',
                     ];
                 } else {
-                    Room::update($connection, $roomId, $roomData);
-                    $roomDetailsSaved = true;
                     $photoUpload = $_FILES['room_photos'] ?? [];
                     if (!is_array($photoUpload)) {
                         throw new DomainException('The selected room photo upload could not be verified.');
                     }
-                    $uploadedPrimary = $_POST['uploaded_primary'] ?? null;
-                    if ($uploadedPrimary !== null && $uploadedPrimary !== '1') {
-                        throw new DomainException('The uploaded cover photo selection is invalid.');
-                    }
                     RoomPhoto::manage(
                         $connection,
                         $roomId,
+                        $roomData,
                         $photoUpload,
                         $_POST['remove_photo_ids'] ?? [],
                         $_POST['cover_photo_id'] ?? null,
-                        $uploadedPrimary === '1'
+                        $_POST['cover_upload_index'] ?? null,
+                        $_POST['replace_photo_ids'] ?? []
                     );
                     $_SESSION['room_flash'] = ['type' => 'success', 'message' => 'Room updated successfully.'];
                 }
@@ -172,21 +166,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 header('Location: rooms.php', true, 303);
                 exit;
             } catch (DomainException $exception) {
-                $errors[] = $roomDetailsSaved
-                    ? 'Room details were saved, but photo management could not be completed: ' . $exception->getMessage()
-                    : $exception->getMessage();
+                $errors[] = $exception->getMessage();
             } catch (PDOException $exception) {
                 if ((int) ($exception->errorInfo[1] ?? 0) === 1062) {
                     $errors[] = 'That room number is already in use.';
                 } else {
                     error_log('Room management database error: ' . $exception->getMessage());
-                    $errors[] = $roomDetailsSaved
-                        ? 'Room details were saved, but the photo gallery could not be updated because of a database error.'
-                        : 'The room could not be saved because of a database error.';
+                    $errors[] = 'The room could not be saved because of a database error.';
                 }
             } catch (RuntimeException $exception) {
                 error_log('Room photo storage error: ' . $exception->getMessage());
-                $errors[] = 'Room details were saved, but the photo files could not be stored.';
+                $errors[] = 'The room and photos could not be saved. Please try again.';
             }
         }
     } elseif ($panelAction === 'delete') {
@@ -262,6 +252,15 @@ if (!in_array($statusFilter, Room::statuses(), true)) {
 
 $roomStats = Room::getStats($connection);
 $rooms = Room::getRooms($connection, $search, $statusFilter);
+$capacityLabel = static fn(int $capacity): string => $capacity === 1 ? '1 bed space' : $capacity . ' bed spaces';
+$supportedOccupancy = static fn(int $capacity): string => $capacity === 1 ? 'Single Occupancy' : 'Single or Shared Occupancy';
+$currentArrangement = static fn(string $type): ?string => match ($type) {
+    'Private Room' => 'Private agreement',
+    'Shared Room' => 'Shared agreement',
+    'Legacy review' => 'Legacy arrangement under review',
+    'Conflict' => 'Conflicting arrangements',
+    default => null,
+};
 $pageTitle = 'Room Management';
 $pageSubtitle = 'Manage dormitory rooms, bed capacity, and room availability.';
 $activePage = 'rooms';
@@ -370,9 +369,16 @@ include __DIR__ . '/../partials/header.php';
 
                     <div class="room-field">
                         <label for="room-capacity">Bed Capacity</label>
-                        <?php $displayCapacity = $panelAction === 'add' ? 2 : (int) $formRoom['capacity']; ?>
-                        <input id="room-capacity" type="text" value="<?= $displayCapacity ?> <?= $displayCapacity === 1 ? 'bed space' : 'bed spaces' ?>" readonly>
-                        <input type="hidden" name="capacity" value="<?= $displayCapacity ?>">
+                        <?php if ($panelAction === 'add'): ?>
+                            <select id="room-capacity" name="capacity" required>
+                                <?php foreach (Room::SUPPORTED_CAPACITIES as $capacity): ?>
+                                    <option value="<?= $capacity ?>" <?= (int) $formRoom['capacity'] === $capacity ? 'selected' : '' ?>><?= $capacity ?> <?= $capacity === 1 ? 'bed space' : 'bed spaces' ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        <?php else: ?>
+                            <?php $displayCapacity = (int) $formRoom['capacity']; ?>
+                            <input id="room-capacity" type="text" value="<?= $displayCapacity ?> <?= $displayCapacity === 1 ? 'bed space' : 'bed spaces' ?>" readonly>
+                        <?php endif; ?>
                     </div>
 
                     <div class="room-field">
@@ -412,45 +418,39 @@ include __DIR__ . '/../partials/header.php';
                 </div>
 
                 <?php if ($panelAction === 'edit'): ?>
-                    <section class="room-photo-management" aria-labelledby="room-photos-title">
+                    <?php $illustration = RoomPhoto::displayGallery($selectedRoom, [])[0]; ?>
+                    <section class="room-photo-management" aria-labelledby="room-photos-title"
+                        data-room-photos data-max="<?= RoomPhoto::MAX_PHOTOS_PER_ROOM ?>" data-max-bytes="<?= StudentProfileImage::MAX_BYTES ?>">
                         <div>
                             <h3 id="room-photos-title">Room Photos</h3>
-                            <p>Upload up to <?= RoomPhoto::MAX_PHOTOS_PER_ROOM ?> JPG, PNG, or WebP photos (maximum 2 MB each). The chosen cover appears on the public room listing.</p>
+                            <p>Up to <?= RoomPhoto::MAX_PHOTOS_PER_ROOM ?> JPG, PNG, or WebP photos ? 2 MB each</p>
                         </div>
-                        <?php if ($roomPhotosForForm): ?>
-                            <div class="room-admin-photo-grid">
-                                <?php foreach ($roomPhotosForForm as $index => $photo): ?>
-                                    <div class="room-admin-photo-card">
-                                        <img src="../public/room_photo.php?photo_id=<?= (int) $photo['photo_id'] ?>" alt="Room photo <?= $index + 1 ?>">
-                                        <label>
-                                            <input type="radio" name="cover_photo_id" value="<?= (int) $photo['photo_id'] ?>" <?= (int) $photo['is_primary'] === 1 ? 'checked' : '' ?>>
-                                            <span><?= (int) $photo['is_primary'] === 1 ? 'Current cover' : 'Set as cover' ?></span>
-                                        </label>
-                                        <label class="room-photo-remove">
-                                            <input type="checkbox" name="remove_photo_ids[]" value="<?= (int) $photo['photo_id'] ?>">
-                                            <span>Remove photo</span>
-                                        </label>
-                                    </div>
-                                <?php endforeach; ?>
+                        <div class="room-admin-photo-grid" data-photo-grid>
+                            <?php foreach ($roomPhotosForForm as $index => $photo): ?>
+                                <div class="room-admin-photo-card" data-photo-id="<?= (int) $photo['photo_id'] ?>" data-cover="<?= (int) $photo['is_primary'] ?>">
+                                    <img src="<?= htmlspecialchars(RoomPhoto::url($photo), ENT_QUOTES, 'UTF-8') ?>" alt="Room photo <?= $index + 1 ?>">
+                                </div>
+                            <?php endforeach; ?>
+                            <div class="room-admin-photo-card" data-photo-fallback <?= $roomPhotosForForm ? 'hidden' : '' ?>>
+                                <img src="<?= htmlspecialchars($illustration['src'], ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($illustration['alt'], ENT_QUOTES, 'UTF-8') ?>">
+                                <span class="room-photo-tag">Illustrative</span>
                             </div>
-                        <?php else: ?>
-                            <p class="room-muted">No room-specific photographs have been uploaded.</p>
-                        <?php endif; ?>
-                        <label class="settings-checkbox-field room-upload-cover-option">
-                            <input type="radio" name="cover_photo_id" value="">
-                            <span><strong>Clear the cover when removing all photos</strong></span>
-                        </label>
-                        <label class="room-field room-photo-upload-field">
-                            <span>Add photographs</span>
-                            <input type="file" name="room_photos[]" accept="image/jpeg,image/png,image/webp" multiple data-room-photo-upload data-remaining="<?= max(0, RoomPhoto::MAX_PHOTOS_PER_ROOM - count($roomPhotosForForm)) ?>">
-                        </label>
-                        <div class="room-admin-photo-grid room-photo-upload-preview" data-room-photo-preview role="group" aria-label="Selected photo previews" aria-live="polite" hidden></div>
-                        <p class="room-photo-upload-status" data-room-photo-status role="status" aria-live="polite"></p>
-                        <label class="settings-checkbox-field room-upload-cover-option">
-                            <input type="checkbox" name="uploaded_primary" value="1">
-                            <span><strong>Use the first uploaded photo as the cover</strong></span>
-                        </label>
-                        <p class="room-muted">Select photos to remove and upload replacements in the same save. Images are stored outside the public web directory and served as validated images.</p>
+                            <button class="room-photo-add" type="button" aria-label="Add room photos" data-photo-add hidden><?= icon('add', 24) ?></button>
+                        </div>
+                        <input type="file" accept="image/jpeg,image/png,image/webp" data-photo-picker hidden>
+                        <input type="file" name="room_photos[]" data-photo-files multiple hidden>
+                        <div data-photo-fields hidden></div>
+                        <p class="room-photo-upload-status" data-photo-status role="status"></p>
+                        <template data-photo-actions>
+                            <details class="room-photo-menu">
+                                <summary aria-label="Photo actions"><?= icon('more', 16) ?></summary>
+                                <div class="room-photo-options">
+                                    <button type="button" data-action="cover">Set as Cover</button>
+                                    <button type="button" data-action="replace">Replace Photo</button>
+                                    <button type="button" data-action="remove">Remove Photo</button>
+                                </div>
+                            </details>
+                        </template>
                     </section>
                 <?php endif; ?>
 
@@ -482,7 +482,11 @@ include __DIR__ . '/../partials/header.php';
 
             <dl class="room-details-grid">
                 <div><dt>Room Number</dt><dd><?= htmlspecialchars($selectedRoom['room_number'], ENT_QUOTES, 'UTF-8') ?></dd></div>
-                <div><dt>Capacity</dt><dd><?= number_format((int) $selectedRoom['capacity']) ?> beds</dd></div>
+                <div><dt>Capacity</dt><dd><?= $capacityLabel((int) $selectedRoom['capacity']) ?></dd></div>
+                <div><dt>Supported Occupancy</dt><dd><?= $supportedOccupancy((int) $selectedRoom['capacity']) ?></dd></div>
+                <?php if ($arrangement = $currentArrangement($selectedRoom['occupancy_type'])): ?>
+                    <div><dt>Current Arrangement</dt><dd><?= $arrangement ?></dd></div>
+                <?php endif; ?>
                 <div><dt>Occupied Beds</dt><dd><?= number_format((int) $selectedRoom['occupied_beds']) ?></dd></div>
                 <div><dt>Reserved Beds</dt><dd><?= number_format((int) $selectedRoom['reserved_beds']) ?></dd></div>
                 <div><dt>Available Beds</dt><dd><?= number_format((int) $selectedRoom['available_beds']) ?></dd></div>
@@ -602,7 +606,7 @@ include __DIR__ . '/../partials/header.php';
                         <th>Capacity</th>
                         <th>Occupancy Type</th>
                         <th>Actual Occupants</th>
-                        <th>Reserved Beds</th>
+                        <th>Confirmed Reserved Beds</th>
                         <th>Available Beds</th>
                         <th>Monthly Room Rental</th>
                         <th>Room Status</th>
@@ -618,8 +622,13 @@ include __DIR__ . '/../partials/header.php';
                         <?php foreach ($rooms as $room): ?>
                             <tr>
                                 <td><strong><?= htmlspecialchars($room['room_number'], ENT_QUOTES, 'UTF-8') ?></strong></td>
-                                <td><?= number_format(min(2, (int) $room['capacity'])) ?> bed spaces</td>
-                                <td><span class="room-occupancy-type"><?= htmlspecialchars($room['occupancy_type'], ENT_QUOTES, 'UTF-8') ?></span></td>
+                                <td><?= $capacityLabel((int) $room['capacity']) ?></td>
+                                <td>
+                                    <strong><?= $supportedOccupancy((int) $room['capacity']) ?></strong>
+                                    <?php if ($arrangement = $currentArrangement($room['occupancy_type'])): ?>
+                                        <small class="room-cell-support"><?= $arrangement ?></small>
+                                    <?php endif; ?>
+                                </td>
                                 <td><?= number_format((int) $room['actual_occupants']) ?></td>
                                 <td><?= number_format((int) $room['reserved_beds']) ?></td>
                                 <td>
@@ -628,7 +637,7 @@ include __DIR__ . '/../partials/header.php';
                                         <div class="room-muted">Over capacity</div>
                                     <?php endif; ?>
                                 </td>
-                                <td>₱<?= number_format((float) $room['monthly_rent'], 2) ?><small class="room-muted">Full room rate</small></td>
+                                <td><strong class="room-rental-amount">₱<?= number_format((float) $room['monthly_rent'], 2) ?></strong><small class="room-cell-support">Full room rate</small></td>
                                 <td>
                                     <span class="room-status <?= strtolower($room['effective_status']) ?>">
                                         <?= htmlspecialchars($room['effective_status'], ENT_QUOTES, 'UTF-8') ?>
@@ -672,8 +681,9 @@ include __DIR__ . '/../partials/header.php';
     <?php $occupancyIssues = Room::getOccupancyIssues($connection); ?>
     <details class="panel room-list-panel admin-review-accordion occupancy-review-panel" data-review-table>
         <summary class="admin-review-summary">
-            <span><strong id="occupancy-review-title">Legacy Occupancy &amp; Conflict Review</strong><small>Conflicts are preserved and remain excluded from safe room availability.</small></span>
+            <span><strong id="occupancy-review-title">Legacy Occupancy &amp; Conflict Review</strong><small>Review legacy assignments and booking conflicts before changing room records.</small></span>
             <span class="admin-review-count"><?= number_format(count($occupancyIssues)) ?> unresolved</span>
+            <?php include __DIR__ . '/../partials/admin-review-toggle.php'; ?>
         </summary>
         <div class="admin-review-content">
         <?php if ($occupancyIssues === []): ?>
@@ -706,52 +716,8 @@ include __DIR__ . '/../partials/header.php';
     </dialog>
 </div>
 
-<script>
-const roomPhotoInput = document.querySelector('[data-room-photo-upload]');
-const roomPhotoPreview = document.querySelector('[data-room-photo-preview]');
-const roomPhotoStatus = document.querySelector('[data-room-photo-status]');
-if (roomPhotoInput && roomPhotoPreview && roomPhotoStatus) {
-    let previewUrls = [];
-    roomPhotoInput.addEventListener('change', () => {
-        previewUrls.forEach((url) => URL.revokeObjectURL(url));
-        previewUrls = [];
-        roomPhotoPreview.replaceChildren();
-        const files = Array.from(roomPhotoInput.files || []);
-        roomPhotoPreview.hidden = files.length === 0;
-        files.forEach((file, index) => {
-            const card = document.createElement('div');
-            card.className = 'room-admin-photo-card room-upload-preview-card';
-            const image = document.createElement('img');
-            image.alt = `Preview of selected room photo ${index + 1}`;
-            if (['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-                const url = URL.createObjectURL(file);
-                previewUrls.push(url);
-                image.src = url;
-                card.append(image);
-            } else {
-                const unsupported = document.createElement('span');
-                unsupported.className = 'room-photo-preview-unavailable';
-                unsupported.textContent = 'Preview unavailable: unsupported file type';
-                card.append(unsupported);
-            }
-            const name = document.createElement('span');
-            name.className = 'room-photo-preview-name';
-            name.textContent = file.name;
-            card.append(name);
-            roomPhotoPreview.append(card);
-        });
-        if (files.length > Number(roomPhotoInput.dataset.remaining)) {
-            roomPhotoStatus.textContent = `Only ${roomPhotoInput.dataset.remaining} additional photo${roomPhotoInput.dataset.remaining === '1' ? '' : 's'} can be added to this room.`;
-        } else if (files.some((file) => file.size > 2097152)) {
-            roomPhotoStatus.textContent = 'Each photo must be 2 MB or smaller.';
-        } else if (files.some((file) => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type))) {
-            roomPhotoStatus.textContent = 'Use JPG, PNG, or WebP photographs.';
-        } else {
-            roomPhotoStatus.textContent = `${files.length} photo${files.length === 1 ? '' : 's'} ready to save.`;
-        }
-    });
-    window.addEventListener('pagehide', () => previewUrls.forEach((url) => URL.revokeObjectURL(url)));
-}
-</script>
+<?php if ($panelAction === 'edit'): ?>
+<script src="../public/js/room-photos.js?v=<?= filemtime(__DIR__ . '/../public/js/room-photos.js') ?>" defer></script>
+<?php endif; ?>
 
 <?php include __DIR__ . '/../partials/footer.php'; ?>

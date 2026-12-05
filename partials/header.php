@@ -40,6 +40,13 @@ if ($isAdminPortal && (empty($_SESSION['admin_portal_csrf']) || !is_string($_SES
     <!-- DASHBOARD CSS -->
     <link rel="stylesheet"
           href="/dormitorysystem/public/css/dashboard.css?v=<?= filemtime(__DIR__ . '/../public/css/dashboard.css') ?>">
+    <?php if (!empty($includeRoomExplorationStyles)): ?>
+        <link rel="stylesheet"
+              href="../public/css/room-exploration.css?v=<?= filemtime(__DIR__ . '/../public/css/room-exploration.css') ?>">
+    <?php endif; ?>
+    <link rel="stylesheet" href="../public/css/date-fields.css?v=<?= filemtime(__DIR__ . '/../public/css/date-fields.css') ?>">
+    <script defer src="../public/js/date-fields.js?v=<?= filemtime(__DIR__ . '/../public/js/date-fields.js') ?>"></script>
+    <?php include __DIR__ . '/password-assets.php'; ?>
 </head>
 
 <body>
@@ -83,8 +90,8 @@ if ($isAdminPortal && (empty($_SESSION['admin_portal_csrf']) || !is_string($_SES
                             <button class="student-notification-mark-all" type="button" data-notification-mark-all>Mark all as read</button>
                         </header>
                         <div class="student-notification-tabs" role="tablist" aria-label="Notification filter">
-                            <button type="button" role="tab" aria-selected="true" data-notification-filter="all">All</button>
-                            <button type="button" role="tab" aria-selected="false" data-notification-filter="unread">Unread</button>
+                            <button type="button" role="tab" aria-selected="true" aria-label="All" data-notification-filter="all">All</button>
+                            <button type="button" role="tab" aria-selected="false" aria-label="Unread" data-notification-filter="unread">Unread</button>
                         </div>
                         <div class="student-notification-items" data-notification-items aria-live="polite">
                             <p class="student-notification-empty">Loading notifications…</p>
@@ -106,8 +113,8 @@ if ($isAdminPortal && (empty($_SESSION['admin_portal_csrf']) || !is_string($_SES
                             <button class="student-notification-mark-all" type="button" data-notification-mark-all>Mark all as read</button>
                         </header>
                         <div class="student-notification-tabs" role="tablist" aria-label="Notification filter">
-                            <button type="button" role="tab" aria-selected="true" data-notification-filter="all">All</button>
-                            <button type="button" role="tab" aria-selected="false" data-notification-filter="unread">Unread</button>
+                            <button type="button" role="tab" aria-selected="true" aria-label="All" data-notification-filter="all">All</button>
+                            <button type="button" role="tab" aria-selected="false" aria-label="Unread" data-notification-filter="unread">Unread</button>
                         </div>
                         <div class="student-notification-items" data-notification-items aria-live="polite">
                             <p class="student-notification-empty">Loading notifications…</p>
@@ -156,9 +163,12 @@ if ($isAdminPortal && (empty($_SESSION['admin_portal_csrf']) || !is_string($_SES
     </nav>
 
     <main class="main-content<?= $isStudentPortal ? ' student-main-content' : '' ?>">
-        <div class="page-heading">
+        <div class="page-heading<?= isset($renderPageHeadingAction) ? ' page-heading-with-action' : '' ?>">
             <h1><?= htmlspecialchars($pageTitle) ?></h1>
             <?php if (trim((string) $pageSubtitle) !== ''): ?>
                 <p><?= htmlspecialchars($pageSubtitle) ?></p>
+            <?php endif; ?>
+            <?php if (isset($renderPageHeadingAction)): ?>
+                <div class="page-heading-action"><?php $renderPageHeadingAction(); ?></div>
             <?php endif; ?>
         </div>

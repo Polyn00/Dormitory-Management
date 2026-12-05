@@ -3,10 +3,13 @@ require_once __DIR__ . '/../partials/session.php';
 require_once __DIR__ . '/../partials/icons.php';
 require_once __DIR__ . '/../models/database.php';
 require_once __DIR__ . '/../models/maintenance.php';
+require_once __DIR__ . '/../models/room.php';
 
 require_login('admin');
 
 $connection = Database::connect();
+$today = (string) $connection->query('SELECT CURDATE()')->fetchColumn();
+$dateLabel = static fn(string $date): string => (new DateTimeImmutable($date))->format('M j, Y');
 if (empty($_SESSION['maintenance_csrf_token'])) {
     $_SESSION['maintenance_csrf_token'] = bin2hex(random_bytes(32));
 }
@@ -55,12 +58,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($errors === []) {
             try {
-                MaintenanceRequest::updateStatus($connection, $maintenanceId, $submittedStatus);
+                MaintenanceRequest::updateStatus($connection, $maintenanceId, $submittedStatus,
+                    $readString($_POST, 'scheduled_date'), $readString($_POST, 'completed_date'),
+                    $readString($_POST, 'admin_remarks'));
                 $_SESSION['maintenance_flash'] = [
                     'type' => 'success',
-                    'message' => 'Maintenance request status updated successfully.',
+                    'message' => 'Maintenance request updated.',
                 ];
-                header('Location: maintenance.php');
+                header('Location: maintenance.php?action=view&id=' . $maintenanceId, true, 303);
                 exit;
             } catch (DomainException $exception) {
                 $errors[] = $exception->getMessage();
@@ -100,12 +105,17 @@ if (!in_array($statusFilter, MaintenanceRequest::statuses(), true)) {
 }
 
 $maintenanceStats = MaintenanceRequest::getStats($connection);
-$requests = MaintenanceRequest::getRequests($connection, $search, $statusFilter);
+$rooms = Room::getRooms($connection);
+$roomFilter = $parseId($_GET['room_id'] ?? 0);
+if (!in_array($roomFilter, array_map('intval', array_column($rooms, 'room_id')), true)) {
+    $roomFilter = 0;
+}
+$requests = MaintenanceRequest::getRequests($connection, $search, $statusFilter, $roomFilter);
 $statCards = [
     ['label' => 'Total Requests', 'value' => $maintenanceStats['total_requests'], 'icon' => 'maintenance', 'tone' => 'sky'],
     ['label' => 'Pending Requests', 'value' => $maintenanceStats['pending_requests'], 'icon' => 'requests', 'tone' => 'lime'],
     ['label' => 'In Progress Requests', 'value' => $maintenanceStats['in_progress_requests'], 'icon' => 'maintenance', 'tone' => 'lavender'],
-    ['label' => 'Resolved / Completed Requests', 'value' => $maintenanceStats['completed_requests'], 'icon' => 'check', 'tone' => 'mint'],
+    ['label' => 'Completed Requests', 'value' => $maintenanceStats['completed_requests'], 'icon' => 'check', 'tone' => 'mint'],
 ];
 $pageTitle = 'Maintenance Requests';
 $pageSubtitle = 'Track room maintenance issues and update their status.';
@@ -121,7 +131,7 @@ include __DIR__ . '/../partials/header.php';
         </div>
     <?php endif; ?>
 
-    <?php foreach ($errors as $error): ?>
+    <?php foreach ($panelAction === 'status' ? [] : $errors as $error): ?>
         <div class="room-notice error" role="alert">
             <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
         </div>
@@ -139,10 +149,6 @@ include __DIR__ . '/../partials/header.php';
         <?php endforeach; ?>
     </section>
 
-    <p class="room-schema-note maintenance-schema-note">
-        Requests are linked to rooms, not individual students. Names shown are students currently assigned to each room; requester identity and priority are not stored in the database.
-    </p>
-
     <?php if ($panelAction === 'view' && $selectedRequest !== null): ?>
         <dialog class="record-dialog" data-open-on-load="true" aria-labelledby="maintenance-view-title">
             <section class="panel room-context-panel">
@@ -155,15 +161,27 @@ include __DIR__ . '/../partials/header.php';
                 </div>
                 <dl class="room-details-grid">
                     <div><dt>Request ID</dt><dd>#<?= (int) $selectedRequest['maintenance_id'] ?></dd></div>
-                    <div><dt>Room Number</dt><dd><?= htmlspecialchars($selectedRequest['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                    <div><dt>Room on Request</dt><dd><?= htmlspecialchars($selectedRequest['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                     <div><dt>Students Currently Assigned to Room</dt><dd><?= htmlspecialchars($selectedRequest['room_student_names'] !== '' ? $selectedRequest['room_student_names'] : '—', ENT_QUOTES, 'UTF-8') ?></dd></div>
                     <div><dt>Submitted By</dt><dd><?= htmlspecialchars($selectedRequest['submitted_by_student'] ?? 'Legacy room request (owner not recorded)', ENT_QUOTES, 'UTF-8') ?></dd></div>
+                    <div><dt>Student Contact</dt><dd><?= htmlspecialchars($selectedRequest['student_contact'] ?? 'Not recorded') ?></dd></div>
+                    <div><dt>Current Assigned Room</dt><dd><?= htmlspecialchars($selectedRequest['current_room_number'] ?? 'Not recorded') ?></dd></div>
                     <div><dt>Issue Category</dt><dd><?= htmlspecialchars($selectedRequest['issue_category'] ?? 'Not recorded (legacy)', ENT_QUOTES, 'UTF-8') ?></dd></div>
                     <div><dt>Issue Title</dt><dd><?= htmlspecialchars($selectedRequest['issue_title'] ?? 'Not recorded (legacy)', ENT_QUOTES, 'UTF-8') ?></dd></div>
-                    <div><dt>Date Submitted</dt><dd><?= htmlspecialchars($selectedRequest['request_date'], ENT_QUOTES, 'UTF-8') ?></dd></div>
+                    <div><dt>Priority</dt><dd><?= htmlspecialchars($selectedRequest['priority'] ?? 'Not recorded') ?></dd></div>
+                    <div><dt>Date Submitted</dt><dd><?= $dateLabel($selectedRequest['request_date']) ?></dd></div>
+                    <div><dt>Scheduled date</dt><dd><?= $selectedRequest['scheduled_date'] ? $dateLabel($selectedRequest['scheduled_date']) : 'Not scheduled' ?></dd></div>
+                    <div><dt>Actual completion</dt><dd><?= $selectedRequest['completed_date'] ? $dateLabel($selectedRequest['completed_date']) : 'Not recorded' ?></dd></div>
                     <div><dt>Status</dt><dd><span class="maintenance-status <?= htmlspecialchars(strtolower(str_replace(' ', '-', (string) ($selectedRequest['maintenance_status'] ?? ''))), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($selectedRequest['maintenance_status'] ?? 'Not set', ENT_QUOTES, 'UTF-8') ?></span></dd></div>
                     <div class="maintenance-detail-description"><dt>Issue Description</dt><dd><?= nl2br(htmlspecialchars($selectedRequest['issue_description'], ENT_QUOTES, 'UTF-8')) ?></dd></div>
+                    <?php if ($selectedRequest['admin_remarks']): ?>
+                        <div class="maintenance-detail-description"><dt>Administrator Remarks</dt><dd><?= nl2br(htmlspecialchars($selectedRequest['admin_remarks'])) ?></dd></div>
+                    <?php endif; ?>
                 </dl>
+                <?php if ($selectedRequest['photo_filename']): ?>
+                    <img class="maintenance-photo" src="../access/maintenance-photo.php?id=<?= (int) $selectedRequest['maintenance_id'] ?>" alt="Photo attached to this request">
+                <?php endif; ?>
+                <div class="room-form-actions"><a class="room-button room-button-primary" href="maintenance.php?action=status&amp;id=<?= $maintenanceId ?>">Update Request</a></div>
             </section>
         </dialog>
     <?php elseif ($panelAction === 'status' && $selectedRequest !== null): ?>
@@ -177,6 +195,9 @@ include __DIR__ . '/../partials/header.php';
                     <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button>
                 </div>
                 <p class="room-muted"><?= htmlspecialchars($selectedRequest['issue_description'], ENT_QUOTES, 'UTF-8') ?></p>
+                <?php foreach ($errors as $error): ?>
+                    <p class="room-notice error" role="alert"><?= htmlspecialchars($error) ?></p>
+                <?php endforeach; ?>
                 <form method="post" action="maintenance.php" class="room-form">
                     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                     <input type="hidden" name="action" value="update-status">
@@ -191,6 +212,23 @@ include __DIR__ . '/../partials/header.php';
                                 </option>
                             <?php endforeach; ?>
                         </select>
+                    </label>
+                    <label class="room-field">
+                        <span>Scheduled date</span>
+                        <input type="date" name="scheduled_date" data-relative-min="0" min="<?= $today ?>" data-status-source="maintenance-status"
+                            data-date-status="Pending|In Progress" value="<?= htmlspecialchars($readString($_POST, 'scheduled_date') ?: (($selectedRequest['scheduled_date'] ?? '') >= $today ? $selectedRequest['scheduled_date'] : '')) ?>">
+                        <?php if ($selectedRequest['scheduled_date'] !== null): ?><small>Recorded schedule <?= htmlspecialchars($selectedRequest['scheduled_date']) ?></small><?php endif; ?>
+                    </label>
+                    <label class="room-field">
+                        <span>Actual completion date</span>
+                        <input type="date" name="completed_date" data-relative-max="0" min="<?= htmlspecialchars(substr($selectedRequest['request_date'], 0, 10)) ?>" max="<?= $today ?>"
+                            data-status-source="maintenance-status" data-date-status="Completed"
+                            value="<?= htmlspecialchars($readString($_POST, 'completed_date') ?: ($selectedRequest['completed_date'] ?? '')) ?>">
+                        <small>For a new completion, leave blank to record today.</small>
+                    </label>
+                    <label class="room-field">
+                        <span>Remarks for the student</span>
+                        <textarea name="admin_remarks" maxlength="2000" rows="3"><?= htmlspecialchars($_SERVER['REQUEST_METHOD'] === 'POST' ? $readString($_POST, 'admin_remarks') : ($selectedRequest['admin_remarks'] ?? '')) ?></textarea>
                     </label>
                     <div class="room-form-actions">
                         <button class="room-button room-button-primary" type="submit"><?= icon('check') ?><span>Save Status</span></button>
@@ -225,8 +263,19 @@ include __DIR__ . '/../partials/header.php';
                     <?php endforeach; ?>
                 </select>
             </label>
+            <label class="room-field" for="maintenance-room-filter">
+                <span>Room</span>
+                <select id="maintenance-room-filter" name="room_id">
+                    <option value="">All rooms</option>
+                    <?php foreach ($rooms as $room): ?>
+                        <option value="<?= (int) $room['room_id'] ?>" <?= $roomFilter === (int) $room['room_id'] ? 'selected' : '' ?>>
+                            Room <?= htmlspecialchars($room['room_number'], ENT_QUOTES, 'UTF-8') ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
             <button class="room-button room-button-secondary" type="submit"><?= icon('search') ?><span>Filter</span></button>
-            <?php if ($search !== '' || $statusFilter !== ''): ?>
+            <?php if ($search !== '' || $statusFilter !== '' || $roomFilter > 0): ?>
                 <a class="room-button room-button-secondary" href="maintenance.php">Clear Filters</a>
             <?php endif; ?>
         </form>
@@ -238,7 +287,8 @@ include __DIR__ . '/../partials/header.php';
                         <th>Request ID</th>
                         <th>Submitted By / Room Students</th>
                         <th>Room Number</th>
-                        <th>Issue Description</th>
+                        <th>Issue</th>
+                        <th>Priority</th>
                         <th>Date Submitted</th>
                         <th>Status</th>
                         <th>Actions</th>
@@ -246,7 +296,8 @@ include __DIR__ . '/../partials/header.php';
                 </thead>
                 <tbody>
                     <?php if ($requests === []): ?>
-                        <tr><td class="empty" colspan="7">No maintenance requests match your filters.</td></tr>
+                        <tr><td class="empty" colspan="8"><?= (int) $maintenanceStats['total_requests'] === 0
+                            ? 'No maintenance requests yet.' : 'No maintenance requests match your filters.' ?></td></tr>
                     <?php else: ?>
                         <?php foreach ($requests as $request): ?>
                             <?php
@@ -257,8 +308,9 @@ include __DIR__ . '/../partials/header.php';
                                 <td><strong>#<?= (int) $request['maintenance_id'] ?></strong></td>
                                 <td><?= htmlspecialchars($request['submitted_by_student'] ?? ($request['room_student_names'] !== '' ? $request['room_student_names'] . ' (room history)' : 'Owner not recorded'), ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($request['room_number'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= $request['issue_title'] ? '<strong>' . htmlspecialchars($request['issue_title'], ENT_QUOTES, 'UTF-8') . '</strong><br>' : '' ?><?= htmlspecialchars($request['issue_category'] ?? 'Legacy request', ENT_QUOTES, 'UTF-8') ?> · <?= htmlspecialchars($request['issue_description'], ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= htmlspecialchars($request['request_date'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><strong><?= htmlspecialchars($request['issue_title'] ?? 'Untitled request') ?></strong><small class="booking-subtext"><?= htmlspecialchars($request['issue_category'] ?? 'Legacy request') ?></small></td>
+                                <td><?= htmlspecialchars($request['priority'] ?? 'Not recorded') ?></td>
+                                <td><?= $dateLabel($request['request_date']) ?></td>
                                 <td><span class="maintenance-status <?= htmlspecialchars($requestStatusClass, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($requestStatus !== '' ? $requestStatus : 'Not set', ENT_QUOTES, 'UTF-8') ?></span></td>
                                 <td>
                                     <button

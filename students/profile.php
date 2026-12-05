@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/_bootstrap.php';
 require_once __DIR__ . '/../models/student_profile_image.php';
+require_once __DIR__ . '/../partials/student-education.php';
 
 $errors = [];
 $editing = false;
@@ -53,7 +54,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $view = $profile ?? [];
 foreach (['full_name' => 'student_name', 'gender' => 'gender', 'date_of_birth' => 'date_of_birth',
     'contact_number' => 'contact_number', 'email_address' => 'email_address', 'home_address' => 'home_address',
-    'school_name' => 'school_name', 'course_program' => 'course_program', 'year_level' => 'year_level',
     'emergency_contact_person' => 'emergency_contact_person', 'emergency_contact_relationship' => 'emergency_contact_relationship',
     'emergency_contact_number' => 'emergency_contact_number'] as $field => $column) {
     if (array_key_exists($field, $submitted)) $view[$column] = (string) $submitted[$field];
@@ -100,7 +100,7 @@ render_student_header('My Profile', 'Review and update your student profile info
                             <label class="profile-edit-value" for="profile_<?= $esc($field) ?>"><span class="visually-hidden"><?= $esc($label) ?></span>
                                 <?php if ($type === 'select'): ?><select name="<?= $esc($field) ?>" id="profile_<?= $esc($field) ?>"><option value="">Select gender</option><?php foreach (['Female','Male','Non-binary','Prefer not to say'] as $option): ?><option value="<?= $esc($option) ?>" <?= ($view[$column] ?? '') === $option ? 'selected' : '' ?>><?= $esc($option) ?></option><?php endforeach; ?></select>
                                 <?php elseif ($type === 'textarea'): ?><textarea name="<?= $esc($field) ?>" id="profile_<?= $esc($field) ?>" maxlength="<?= $max ?>" rows="2"><?= $esc($view[$column] ?? '') ?></textarea>
-                                <?php else: ?><input type="<?= $type ?>" name="<?= $esc($field) ?>" id="profile_<?= $esc($field) ?>" value="<?= $esc($view[$column] ?? '') ?>" <?= $max ? 'maxlength="' . $max . '"' : '' ?> <?= $field === 'date_of_birth' ? 'max="' . date('Y-m-d') . '"' : '' ?>><?php endif; ?>
+                                <?php else: ?><input type="<?= $type ?>" name="<?= $esc($field) ?>" id="profile_<?= $esc($field) ?>" value="<?= $esc($view[$column] ?? '') ?>" <?= $max ? 'maxlength="' . $max . '"' : '' ?> <?= $field === 'date_of_birth' ? 'data-relative-max="-1" max="' . DormDate::shift(Booking::currentDate($connection), -1) . '"' : '' ?>><?php endif; ?>
                             </label>
                         </div>
                         <?php endforeach; ?>
@@ -108,10 +108,15 @@ render_student_header('My Profile', 'Review and update your student profile info
                 </section>
                 <section class="student-profile-section">
                     <h3><?= icon('bookings') ?>Academic Information</h3>
-                    <div class="student-profile-grid">
-                        <?php foreach ([['school_name','School / University',200],['course_program','Course / Program',200]] as [$field,$label,$max]): ?><div class="student-profile-field"><span class="profile-field-label"><?= $esc($label) ?></span><span class="profile-read-value"><?= $esc($display($view[$field] ?? null)) ?></span><label class="profile-edit-value" for="profile_<?= $esc($field) ?>"><span class="visually-hidden"><?= $esc($label) ?></span><input type="text" id="profile_<?= $esc($field) ?>" name="<?= $esc($field) ?>" maxlength="<?= $max ?>" value="<?= $esc($view[$field] ?? '') ?>"></label></div><?php endforeach; ?>
-                        <div class="student-profile-field"><span class="profile-field-label">Year level</span><span class="profile-read-value"><?= $esc($display($view['year_level'] ?? null)) ?></span><label class="profile-edit-value" for="profile_year_level"><span class="visually-hidden">Year level</span><select id="profile_year_level" name="year_level"><option value="">Select year level</option><?php $levels = Student::profileYearLevels(); if (!empty($view['year_level']) && !in_array((string) $view['year_level'], $levels, true)) $levels[] = (string) $view['year_level']; foreach ($levels as $level): ?><option value="<?= $esc($level) ?>" <?= ($view['year_level'] ?? '') === $level ? 'selected' : '' ?>><?= $esc($level) ?></option><?php endforeach; ?></select></label></div>
-                    </div>
+                    <?php $academicReview = StudentEducation::needsReview($profile); ?>
+                    <div class="profile-read-value"><?php render_student_education_summary($profile); ?></div>
+                    <fieldset class="profile-edit-value education-editor" <?= $editing ? '' : 'disabled' ?>>
+                        <?php if ($academicReview): ?>
+                            <?php render_student_education_summary($profile); ?>
+                            <p class="room-muted">Complete all four fields to replace the existing academic information, or leave them blank to keep it for review.</p>
+                        <?php endif; ?>
+                        <?php render_student_education_fields($submitted ?: ($academicReview ? [] : $profile), !$academicReview); ?>
+                    </fieldset>
                 </section>
                 <section class="student-profile-section">
                     <h3><?= icon('requests') ?>Emergency Contact</h3>
@@ -148,7 +153,15 @@ render_student_header('My Profile', 'Review and update your student profile info
     const camera = document.getElementById('chooseProfilePicture');
     const avatar = document.getElementById('profileAvatar');
     const photoAction = document.getElementById('photoAction');
-    const toggle = (enabled) => { form.classList.toggle('is-editing', enabled); form.querySelectorAll('.profile-edit-value input, .profile-edit-value select, .profile-edit-value textarea').forEach((input) => input.toggleAttribute('disabled', !enabled)); if (enabled) form.querySelector('.profile-edit-value input, .profile-edit-value select, .profile-edit-value textarea')?.focus(); };
+    const toggle = (enabled) => {
+        form.classList.toggle('is-editing', enabled);
+        form.querySelector('.education-editor').disabled = !enabled;
+        const inputs = form.querySelectorAll('.profile-edit-value input, .profile-edit-value select, .profile-edit-value textarea');
+        inputs.forEach((input) => {
+            if (!input.closest('.education-editor')) input.disabled = !enabled;
+        });
+        if (enabled) inputs[0]?.focus();
+    };
     if (edit) edit.addEventListener('click', () => toggle(true));
     if (camera) camera.addEventListener('click', () => { toggle(true); picker?.click(); });
     const removePicture = document.getElementById('removeProfilePicture');
@@ -158,4 +171,5 @@ render_student_header('My Profile', 'Review and update your student profile info
     if (!form.classList.contains('is-editing')) toggle(false);
 })();
 </script>
+<script src="../public/js/education-fields.js?v=<?= filemtime(__DIR__ . '/../public/js/education-fields.js') ?>" defer></script>
 <?php render_student_footer(); ?>

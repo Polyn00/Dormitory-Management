@@ -162,17 +162,4 @@ class SystemSettings
         ]);
     }
 
-    public static function savePreferences(PDO $connection, bool $confirmSettingsSave): void
-    {
-        $statement = $connection->prepare(
-            'INSERT INTO dormitory_settings (
-                settings_id, dormitory_name, address, confirm_settings_save
-             ) VALUES (1, \'\', \'\', :confirm_settings_save)
-             ON DUPLICATE KEY UPDATE
-                confirm_settings_save = VALUES(confirm_settings_save)'
-        );
-        $statement->execute([
-            'confirm_settings_save' => $confirmSettingsSave ? 1 : 0,
-        ]);
-    }
 }

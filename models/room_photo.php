@@ -57,6 +57,44 @@ final class RoomPhoto
         return $photosByRoom;
     }
 
+    public static function displayGallery(array $room, array $uploadedPhotos): array
+    {
+        $gallery = [];
+        foreach ($uploadedPhotos as $photo) {
+            $filename = $photo['stored_filename'];
+            if (!StudentProfileImage::isSafeFilename($filename)
+                || !is_readable(self::storageDirectory() . '/' . $filename)) {
+                continue;
+            }
+            $gallery[] = [
+                'src' => self::url($photo),
+                'alt' => 'Room ' . $room['room_number'] . ' photograph',
+                'illustrative' => false,
+            ];
+        }
+        if ($gallery !== []) {
+            return $gallery;
+        }
+
+        $single = (int) $room['capacity'] === 1;
+        $variantCount = $single ? 3 : 7;
+        $number = (string) $room['room_number'];
+        $variant = (ctype_digit($number) ? (int) $number : crc32($number)) % $variantCount;
+        $filename = sprintf('%s-bed-%02d.jpg', $single ? 'single' : 'two', $variant + 1);
+
+        return [[
+            'src' => '../public/images/rooms/' . $filename,
+            'alt' => $single ? 'Illustrative accommodation with one single bed' : 'Illustrative accommodation with two bed spaces',
+            'illustrative' => true,
+        ]];
+    }
+
+    public static function url(array $photo): string
+    {
+        return '../public/room_photo.php?photo_id=' . (int) $photo['photo_id']
+            . '&v=' . substr(hash('sha256', $photo['stored_filename']), 0, 16);
+    }
+
     public static function findPublic(PDO $connection, int $photoId): ?array
     {
         $statement = $connection->prepare(
@@ -73,14 +111,32 @@ final class RoomPhoto
     public static function manage(
         PDO $connection,
         int $roomId,
+        array $roomDetails,
         array $upload,
         $removePhotoIds,
         $coverPhotoId,
-        bool $makeFirstUploadPrimary
+        $coverUploadIndex,
+        $replacementPhotoIds
     ): void {
         $uploads = self::normalizeUploads($upload);
         $removeIds = self::normalizePhotoIds($removePhotoIds);
         $coverId = self::normalizeCoverId($coverPhotoId);
+        $uploadCover = $coverUploadIndex === null || $coverUploadIndex === ''
+            ? null : filter_var($coverUploadIndex, FILTER_VALIDATE_INT);
+        if ($uploadCover !== null && ($uploadCover === false || !isset($uploads[$uploadCover]) || $coverId > 0)) {
+            throw new DomainException('Choose a valid cover photograph.');
+        }
+        if (!is_array($replacementPhotoIds)) {
+            throw new DomainException('Choose a valid photo to replace.');
+        }
+        $replacements = [];
+        foreach ($replacementPhotoIds as $index => $id) {
+            $id = self::normalizeCoverId($id);
+            if ($id < 1 || !isset($uploads[$index]) || in_array($id, $replacements, true) || in_array($id, $removeIds, true)) {
+                throw new DomainException('Choose a valid photo to replace.');
+            }
+            $replacements[$index] = $id;
+        }
         $storedFilenames = [];
         $removedPhotos = [];
 
@@ -113,17 +169,27 @@ final class RoomPhoto
                 $removedPhotos[] = $existingById[$removeId];
             }
             $removedSet = array_fill_keys($removeIds, true);
-            if ($coverId > 0 && (!isset($existingById[$coverId]) || in_array($coverId, $removeIds, true))) {
-                throw new DomainException('Choose a cover photo that will remain in this room gallery.');
+            foreach ($replacements as $id) {
+                if (!isset($existingById[$id])) {
+                    throw new DomainException('Choose a replacement from this room gallery.');
+                }
+                $removedPhotos[] = $existingById[$id];
+            }
+            $replacementSet = array_fill_keys(array_values($replacements), true);
+            if ($coverId > 0 && !isset($existingById[$coverId])) {
+                throw new DomainException('Choose a cover photo from this room gallery.');
+            }
+            if (isset($removedSet[$coverId])) {
+                $coverId = 0;
             }
 
-            if (count($existingPhotos) - count($removeIds) + count($uploads) > self::MAX_PHOTOS_PER_ROOM) {
+            if (count($existingPhotos) - count($removeIds) + count($uploads) - count($replacements) > self::MAX_PHOTOS_PER_ROOM) {
                 throw new DomainException('A room can have no more than ' . self::MAX_PHOTOS_PER_ROOM . ' photos.');
             }
 
             $existingHashes = [];
             foreach ($existingPhotos as $photo) {
-                if (isset($removedSet[(int) $photo['photo_id']])) {
+                if (isset($removedSet[(int) $photo['photo_id']]) || isset($replacementSet[(int) $photo['photo_id']])) {
                     continue;
                 }
                 $filename = $photo['stored_filename'];
@@ -150,8 +216,11 @@ final class RoomPhoto
                 $nextSortOrder = max($nextSortOrder, (int) $photo['sort_order'] + 1);
             }
 
+            Room::update($connection, $roomId, $roomDetails);
             $newPhotos = [];
-            foreach ($uploads as $file) {
+            $uploadedIds = [];
+            $replace = $connection->prepare('UPDATE room_photos SET stored_filename=?, mime_type=? WHERE room_id=? AND photo_id=?');
+            foreach ($uploads as $index => $file) {
                 $filename = StudentProfileImage::storeUploaded($file, self::storageDirectory());
                 $storedFilenames[] = $filename;
                 $mime = [
@@ -159,6 +228,11 @@ final class RoomPhoto
                     'png' => 'image/png',
                     'webp' => 'image/webp',
                 ][pathinfo($filename, PATHINFO_EXTENSION)];
+                if (isset($replacements[$index])) {
+                    $replace->execute([$filename, $mime, $roomId, $replacements[$index]]);
+                    $uploadedIds[$index] = $replacements[$index];
+                    continue;
+                }
                 $insert = $connection->prepare(
                     'INSERT INTO room_photos (room_id, stored_filename, mime_type, sort_order)
                      VALUES (:room_id, :stored_filename, :mime_type, :sort_order)'
@@ -169,8 +243,9 @@ final class RoomPhoto
                     'mime_type' => $mime,
                     'sort_order' => $nextSortOrder++,
                 ]);
+                $uploadedIds[$index] = (int) $connection->lastInsertId();
                 $newPhotos[] = [
-                    'photo_id' => (int) $connection->lastInsertId(),
+                    'photo_id' => $uploadedIds[$index],
                     'stored_filename' => $filename,
                     'is_primary' => 0,
                 ];
@@ -183,8 +258,8 @@ final class RoomPhoto
             $remainingPhotos = array_merge($remainingPhotos, $newPhotos);
 
             $primaryId = 0;
-            if ($makeFirstUploadPrimary && $newPhotos !== []) {
-                $primaryId = (int) $newPhotos[0]['photo_id'];
+            if ($uploadCover !== null) {
+                $primaryId = $uploadedIds[$uploadCover];
             } elseif ($coverId > 0) {
                 $primaryId = $coverId;
             } else {
@@ -213,6 +288,7 @@ final class RoomPhoto
                 $delete->execute(['photo_id' => $removeId, 'room_id' => $roomId]);
             }
 
+            Room::refreshStatus($connection, $roomId);
             $connection->commit();
         } catch (Throwable $exception) {
             if ($connection->inTransaction()) {
@@ -268,7 +344,7 @@ final class RoomPhoto
             if (!is_string($file['content_hash'])) {
                 throw new DomainException('A selected room photo could not be read.');
             }
-            $uploads[] = $file;
+            $uploads[$index] = $file;
         }
 
         if (count($uploads) > self::MAX_PHOTOS_PER_ROOM) {
