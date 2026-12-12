@@ -53,7 +53,7 @@ DormEase helps a dormitory manage rooms, student accounts, reservations, residen
 
 | Module | Capabilities |
 | --- | --- |
-| Account access | Sign in with an account issued by the administrator and view identity verification status. Public self-registration is retired. |
+| Account access | Create a student account or sign in with an administrator-issued account. Students can access the portal while identity verification is pending. |
 | Dashboard and My Room | Review residency, room assignment, occupancy, agreed rent, and billing information. |
 | My Bookings | Explore rooms while signed in, submit a request when eligible, and track booking decisions and schedules. |
 | My Payments | Check balances and payment history, read walk-in cash instructions, and upload a GCash receipt for verification. |
@@ -62,7 +62,7 @@ DormEase helps a dormitory manage rooms, student accounts, reservations, residen
 
 ## Core System Features
 
-- **Account creation and verification.** An administrator creates or links an account and explicitly confirms the student's information. Account access, identity review, and booking approval are separate. Existing pending registrations can be reviewed from Student Records or reached from the related booking.
+- **Account creation and verification.** Students can register from the sign-in page. Administrators can also create or link accounts. Self-registered students can sign in immediately, and an administrator verifies their identity before they can request a room. Booking approval remains a separate step.
 - **Room inventory and reservations.** The supplied room inventory has 10 rooms and 17 configured bed spaces. Public and Student room listings use the database for availability and rates. One-bed rooms support private occupancy. Two-bed rooms can support private occupancy at the full room rate or shared occupancy at half the full room rate per student, subject to capacity and booking checks. Uploaded room photos take precedence over the [illustrative assets](public/images/rooms/README.md).
 - **Actual residency and rent.** Booking approval reserves capacity. Confirming actual move-in activates residency and rent. The first bill is due on the actual move-in date. The calculation divides the agreed monthly rent by the number of calendar days in that month, multiplies by the calendar days remaining including move-in day, then rounds once to two decimal places. Moving in on the 1st incurs the full rate. Later months are due on the **1st**. Confirmed move-out stops new regular charges while issued balances and history remain available.
 - **Cash and GCash.** Staff record cash received in person. Students transfer through GCash manually, then submit the reference and a receipt. The amount remains pending until Admin verification. The system accepts advance, on-time, and overdue payments within applicable billing rules, and guards against duplicate references and overpayment. The official account name and number are required to enable GCash. A QR code is optional.
@@ -142,6 +142,7 @@ With `dormitory_db` selected in phpMyAdmin, import the files below from [databas
 20261206_add_student_education_level.sql
 20261206_restore_verified_room_109.sql
 20261206_expand_room_inventory.sql
+20261206_add_manual_password_recovery.sql
 ```
 
 Before creating any accounts on a fresh install, run these read-only checks from phpMyAdmin's SQL tab. Expect 10 rooms, 17 bed spaces, and zero users and students.
@@ -197,9 +198,24 @@ SELECT COUNT(*) AS students FROM students;
 
 3. Open `http://localhost/dormitorysystem/` and choose **Sign in**, or open `http://localhost/dormitorysystem/access/login.php` directly. After signing in, configure dormitory information and payment details in Admin Settings. Create a student from **Admin → Student Records** to test the Student Portal.
 
-### 5. Configure optional email and scheduled reminders
+### 5. Administrator-assisted password recovery
 
-Portal notifications work independently of email. Identity-related emails use PHP's built-in `mail()` on a best-effort basis. Set `DORMEASE_EMAIL_FROM` to an authorized sender and `DORMEASE_APP_URL` to your installation's base URL, such as `http://localhost/dormitorysystem`. Configure mail transport in the PHP configuration used by Apache. The password recovery page directs users to dormitory staff and does not send an automated reset email.
+**Forgot password** displays the official email and optional phone number from **Admin → Settings → Dormitory Information**. These are contact details for requesting help. Password recovery works without a mail provider or external credentials.
+
+1. In **Admin → Student Records**, open the correct student and select **Reset Password**.
+2. Verify the student's identity and confirm the reset. DormEase generates a temporary password and shows it once. Share it privately with the verified student.
+3. The student signs in with that password and must choose a new one before accessing the portal. Existing student sessions are revoked, and the reset audit records who performed it and when.
+
+For an existing installation, back up the database and apply the new migration from the project directory:
+
+```powershell
+Get-Content -Raw .\database\migrations\20261206_add_manual_password_recovery.sql |
+    & C:\xampp\mysql\bin\mysql.exe -u root -p dormitory_db
+```
+
+Omit `-p` only if the local database account has no password. The migration adds the required-change flag and reset history. If the earlier OTP migration was applied, preserve its tables. A manual reset invalidates any outstanding challenge for that student, and the earlier OTP migration is optional for new installations. Student sessions created before the password fingerprint was introduced will require a fresh sign-in after this update.
+
+### 6. Scheduled reminders
 
 The Student Portal can evaluate rental reminders when it refreshes notifications. To process reminders while students are offline, configure Windows Task Scheduler to run the following once daily shortly after midnight Manila time. This creates in-app notices and can create eligible rent bills. The command does not set up the scheduled task by itself.
 
@@ -231,7 +247,7 @@ dormitorysystem/
 
 ## System Workflow
 
-1. **Create and verify the account.** Admin enters the student's details and confirms their identity. For an older pending application, use the existing verification review.
+1. **Create and verify the account.** The student registers from Sign in → Create Account, or Admin creates their account. Admin reviews pending identity verification in Student Records.
 2. **Request accommodation.** The student signs in, selects a room and a permitted occupancy type, and requests a scheduled move-in date. The booking starts as Pending.
 3. **Review the reservation.** Admin reviews identity, availability, and capacity before approval. Rescheduling records the prior date and a reason and notifies the student.
 4. **Confirm arrival.** When the student actually arrives, Admin records the actual move-in. The booking retains its separate scheduled date. Room assignment and occupancy update, and the prorated first bill becomes available.
@@ -283,12 +299,12 @@ git diff --check
 
 ## System Screenshots
 
-Add screenshots captured with synthetic accounts and non-sensitive settings. The registration entry should show Admin account creation or identity review because public registration has been retired.
+Add screenshots captured with synthetic accounts and non-sensitive settings.
 
 | Screen | Placeholder |
 | --- | --- |
 | Public Landing Page | *Add a screenshot of the landing page.* |
-| Login and Registration | *Add sign-in and Admin student account creation screenshots.* |
+| Login and Registration | *Add sign-in and student registration screenshots.* |
 | Admin Dashboard | *Add the dashboard using test occupancy figures.* |
 | Student Dashboard | *Add a dashboard for a synthetic student.* |
 | Room Management | *Add a view of the inventory and a room edit screen.* |
