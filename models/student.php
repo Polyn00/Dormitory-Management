@@ -1911,66 +1911,46 @@ class Student
         }
     }
 
-    public static function resetStudentPassword(PDO $connection, int $studentId, string $password): void
+    public static function resetStudentPassword(PDO $connection, int $studentId, int $expectedUserId, int $adminUserId): string
     {
-        if ($studentId < 1) {
-            throw new DomainException('Select a valid student account.');
-        }
-        if (strlen($password) < 12 || strlen($password) > 72) {
-            throw new DomainException('Temporary passwords must be 12-72 bytes long.');
-        }
-
-        $passwordHash = password_hash($password, PASSWORD_DEFAULT);
-        if ($passwordHash === false) {
-            throw new RuntimeException('The student password could not be hashed.');
-        }
+        self::assertAdministrator($connection, $adminUserId);
+        // 128 bits of randomness. The clear value is returned once to the authorized administrator.
+        $temporaryPassword = bin2hex(random_bytes(16));
+        $hash = password_hash($temporaryPassword, PASSWORD_DEFAULT);
+        if ($hash === false) throw new RuntimeException('Password hashing failed.');
 
         $connection->beginTransaction();
-
         try {
-            $studentQuery = $connection->prepare(
-                'SELECT user_id
-                 FROM students
-                 WHERE student_id = :student_id
-                 FOR UPDATE'
-            );
-            $studentQuery->execute(['student_id' => $studentId]);
-            $userId = $studentQuery->fetchColumn();
-            if ($userId === false || $userId === null) {
-                throw new DomainException('This student does not have a linked account to reset.');
+            $profile = $connection->prepare('SELECT user_id FROM students WHERE student_id = ? FOR UPDATE');
+            $profile->execute([$studentId]);
+            $userId = (int) $profile->fetchColumn();
+            if ($userId < 1 || $userId !== $expectedUserId) {
+                throw new DomainException('The linked account changed. Reopen the student record and verify their identity again.');
             }
-            $userId = (int) $userId;
-
-            $linkedStudentsQuery = $connection->prepare(
-                'SELECT student_id
-                 FROM students
-                 WHERE user_id = :user_id
-                 FOR UPDATE'
-            );
-            $linkedStudentsQuery->execute(['user_id' => $userId]);
-            $linkedStudentIds = array_map('intval', $linkedStudentsQuery->fetchAll(PDO::FETCH_COLUMN));
-            if ($linkedStudentIds !== [$studentId]) {
-                throw new DomainException('This account is linked to multiple student records. Its password cannot be reset here.');
+            $links = $connection->prepare('SELECT student_id FROM students WHERE user_id = ? FOR UPDATE');
+            $links->execute([$userId]);
+            if (array_map('intval', $links->fetchAll(PDO::FETCH_COLUMN)) !== [$studentId]) {
+                throw new DomainException('This account is linked to multiple student records. Resolve the account conflict first.');
             }
-
             $update = $connection->prepare(
-                'UPDATE users
-                 SET password_hash = :password_hash
-                 WHERE user_id = :user_id AND role = \'student\''
+                "UPDATE users SET password_hash = ?, password_change_required = 1 WHERE user_id = ? AND role = 'student'"
             );
-            $update->execute([
-                'password_hash' => $passwordHash,
-                'user_id' => $userId,
-            ]);
-            if ($update->rowCount() !== 1) {
-                throw new DomainException('Only a student account can be reset here.');
-            }
+            $update->execute([$hash, $userId]);
+            if ($update->rowCount() !== 1) throw new DomainException('Only student accounts can be reset here.');
 
-            $connection->commit();
-        } catch (PDOException | DomainException $exception) {
-            if ($connection->inTransaction()) {
-                $connection->rollBack();
+            $otpTable = $connection->query("SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = 'password_reset_challenges'")->fetchColumn();
+            if ((int) $otpTable === 1) {
+                $invalidate = $connection->prepare('UPDATE password_reset_challenges SET invalidated_at = UTC_TIMESTAMP()
+                    WHERE user_id = ? AND consumed_at IS NULL AND invalidated_at IS NULL');
+                $invalidate->execute([$userId]);
             }
+            $audit = $connection->prepare('INSERT INTO student_password_reset_history (student_user_id, administrator_user_id) VALUES (?, ?)');
+            $audit->execute([$userId, $adminUserId]);
+            $connection->commit();
+            return $temporaryPassword;
+        } catch (Throwable $exception) {
+            if ($connection->inTransaction()) $connection->rollBack();
             throw $exception;
         }
     }

@@ -24,6 +24,7 @@ $flash = $_SESSION['student_flash'] ?? null;
 unset($_SESSION['student_flash']);
 
 $errors = [];
+$issuedTemporaryPassword = null;
 $readString = static function (array $source, string $key): string {
     return isset($source[$key]) && is_string($source[$key]) ? trim($source[$key]) : '';
 };
@@ -414,40 +415,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } elseif ($panelAction === 'reset-password') {
         $studentId = $parseStudentId($_POST['student_id'] ?? 0);
-        $temporaryPassword = $readPassword($_POST, 'temporary_password');
-        $confirmPassword = $readPassword($_POST, 'confirm_password');
-
-        if (strlen($temporaryPassword) < 12 || strlen($temporaryPassword) > 72) {
-            $errors[] = 'Temporary passwords must be 12-72 bytes long.';
-        }
-        if ($temporaryPassword !== $confirmPassword) {
-            $errors[] = 'The password confirmation does not match.';
-        }
-        if ($studentId < 1) {
-            $errors[] = 'The student account to reset could not be identified.';
-        }
-
-        if ($errors === []) {
+        $resetIntent = $_SESSION['student_password_reset_intent'] ?? [];
+        if (($resetIntent['student_id'] ?? 0) !== $studentId
+            || !isset($resetIntent['token'])
+            || !hash_equals($resetIntent['token'], $readString($_POST, 'reset_token'))) {
+            $errors[] = 'This reset form expired. Reopen the student record and try again.';
+        } elseif ($readString($_POST, 'identity_confirmed') !== 'yes' || $readString($_POST, 'reset_confirmed') !== 'yes') {
+            $errors[] = 'Confirm that you verified the student’s identity and intend to reset their password.';
+        } else {
+            unset($_SESSION['student_password_reset_intent']);
             try {
-                Student::resetStudentPassword($connection, $studentId, $temporaryPassword);
-                $_SESSION['student_flash'] = [
-                    'type' => 'success',
-                    'message' => 'Student password reset. Share the temporary password securely; it is not displayed or stored in plain text.',
-                ];
-                header(
-                    'Location: students.php?action=account-status&id=' . $studentId,
-                    true,
-                    303
+                $issuedTemporaryPassword = Student::resetStudentPassword(
+                    $connection, $studentId, $resetIntent['user_id'], (int) $_SESSION['user_id']
                 );
-                exit;
             } catch (DomainException $exception) {
                 $errors[] = $exception->getMessage();
-            } catch (PDOException $exception) {
-                error_log('Student password reset database error: ' . $exception->getMessage());
-                $errors[] = 'The student password could not be reset because of a database error.';
-            } catch (RuntimeException $exception) {
-                error_log('Student password hashing error: ' . $exception->getMessage());
-                $errors[] = 'The temporary password could not be secured. No password was changed.';
+            } catch (Throwable $exception) {
+                error_log('DormEase: administrator-assisted password reset failed.');
+                $errors[] = 'The password could not be reset. No temporary password was issued.';
             }
         }
     } elseif ($panelAction === 'edit') {
@@ -1188,21 +1173,28 @@ include __DIR__ . '/../partials/header.php';
                     <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button>
                 </div>
 
-                <?php if (!$canResetPassword): ?>
-                    <p class="room-notice error">Password reset is available only for a student account linked to exactly one student record. No password was changed.</p>
-                    <button class="room-button room-button-secondary" type="button" data-record-dialog-close>Close</button>
+                <?php if ($issuedTemporaryPassword !== null): ?>
+                    <p class="room-notice success" role="status">Password reset. Share this temporary password privately with the verified student. They must change it at sign-in.</p>
+                    <p><code data-issued-password><?= htmlspecialchars($issuedTemporaryPassword, ENT_QUOTES, 'UTF-8') ?></code></p>
+                    <a class="room-button room-button-secondary" href="students.php?action=account-status&amp;id=<?= (int) $selectedStudent['student_id'] ?>">Back to Account Status</a>
+                    <script>window.addEventListener('pagehide', () => document.querySelector('[data-issued-password]')?.remove());</script>
+                <?php elseif (!$canResetPassword): ?>
+                    <p class="room-notice error">Password reset is available only for a student account linked to exactly one student record.</p>
                 <?php else: ?>
-                    <p class="room-muted">Enter a new temporary password. The current password will not be displayed, and the account will not be reactivated if it is inactive.</p>
+                    <?php
+                    $resetToken = bin2hex(random_bytes(32));
+                    $_SESSION['student_password_reset_intent'] = [
+                        'student_id' => (int) $selectedStudent['student_id'], 'user_id' => $linkedUserId, 'token' => $resetToken,
+                    ];
+                    ?>
+                    <p class="room-muted">Account <strong><?= htmlspecialchars($selectedStudent['account_username'] ?? '', ENT_QUOTES, 'UTF-8') ?></strong>. A temporary password will be shown once. Current sessions will end.</p>
                     <form method="post" action="students.php" class="room-form">
                         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                         <input type="hidden" name="action" value="reset-password">
                         <input type="hidden" name="student_id" value="<?= (int) $selectedStudent['student_id'] ?>">
-
-                        <div class="room-form-grid">
-                            <?php render_password_field('student-reset-password', 'temporary_password', 'New Temporary Password', 'Enter a new temporary password', 'new-password', ''); ?>
-                            <?php render_password_field('student-reset-confirm-password', 'confirm_password', 'Confirm New Password', 'Re-enter the password', 'new-password', 'student-reset-password'); ?>
-                        </div>
-
+                        <input type="hidden" name="reset_token" value="<?= $resetToken ?>">
+                        <label class="registration-identity-confirmation"><input type="checkbox" name="identity_confirmed" value="yes" required> I verified this student’s identity.</label>
+                        <label class="registration-identity-confirmation"><input type="checkbox" name="reset_confirmed" value="yes" required> Generate a temporary password for this account.</label>
                         <div class="room-form-actions">
                             <button class="room-button room-button-primary" type="submit">
                                 <?= icon('check') ?><span>Reset Password</span>

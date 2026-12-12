@@ -26,6 +26,7 @@ if (empty($_SESSION['public_booking_csrf'])) {
 $csrfToken = $_SESSION['public_booking_csrf'];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if ($isSignedInStudent) require_login('student');
     $postedToken = isset($_POST['csrf_token']) && is_string($_POST['csrf_token']) ? $_POST['csrf_token'] : '';
     $roomInput = isset($_POST['room_id']) && is_string($_POST['room_id']) ? $_POST['room_id'] : '';
     $occupancy = isset($_POST['occupancy_type']) && is_string($_POST['occupancy_type']) ? $_POST['occupancy_type'] : '';

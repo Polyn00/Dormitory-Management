@@ -26,7 +26,7 @@ include __DIR__ . '/../partials/public-header.php';
     <article class="public-info-card">
         <span class="public-step">02</span>
         <h2>Submit a request</h2>
-        <p>Select a room, Private Room or Shared Room occupancy, and your intended move-in date. Sign in with an active student account to submit an actual request. There is no public registration form.</p>
+        <p>Select a room, Private Room or Shared Room occupancy, and your intended move-in date. <a href="../access/signup.php">Create a student account</a> or sign in. An administrator must verify your identity before you can submit a booking request.</p>
     </article>
     <article class="public-info-card">
         <span class="public-step">03</span>

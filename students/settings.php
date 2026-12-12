@@ -25,12 +25,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $passwordErrors['current'] = 'Current password is incorrect.';
         } else {
             $newHash = password_hash($new, PASSWORD_DEFAULT);
-            $update = $connection->prepare("UPDATE users SET password_hash=:hash WHERE user_id=:id AND role='student' AND is_active=1");
-            $update->execute(['hash' => $newHash, 'id' => $portalUserId]);
-            session_regenerate_id(true);
-            $_SESSION['student_portal_flash'] = ['type' => 'success', 'message' => 'Your password has been changed.'];
-            header('Location: settings.php', true, 303);
-            exit;
+            $update = $connection->prepare(
+                "UPDATE users SET password_hash=:hash WHERE user_id=:id AND role='student' AND is_active=1 AND password_hash=:previous"
+            );
+            $update->execute(['hash' => $newHash, 'id' => $portalUserId, 'previous' => $hash]);
+            if ($update->rowCount() === 1) {
+                session_regenerate_id(true);
+                $_SESSION['student_password_fingerprint'] = hash('sha256', $newHash);
+                $_SESSION['student_portal_flash'] = ['type' => 'success', 'message' => 'Your password has been changed.'];
+                header('Location: settings.php', true, 303);
+                exit;
+            }
+            $error = 'Your account changed while this form was open. Sign in again to continue.';
         }
     }
 }

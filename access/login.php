@@ -25,7 +25,7 @@ require_once __DIR__ . '/../partials/session.php';
       }
 
       $stmt = $connection->prepare(
-          'SELECT user_id, password_hash, role, is_active, registration_status, registration_room_id
+          'SELECT user_id, password_hash, role, is_active, registration_status, registration_room_id, password_change_required
            FROM users
            WHERE (username = :username OR email_address = :email_address)
            LIMIT 2'
@@ -59,15 +59,22 @@ require_once __DIR__ . '/../partials/session.php';
                       'UPDATE users SET password_hash = ? WHERE user_id = ? AND password_hash = ?'
                   );
                   $upgrade->execute([$newPasswordHash, $user['user_id'], $storedPassword]);
+                  if ($upgrade->rowCount() === 1) $storedPassword = $newPasswordHash;
               }
 
               session_regenerate_id(true);
 
               $_SESSION['user_id'] = $user['user_id'];
               $_SESSION['role'] = $user['role'];
+              unset($_SESSION['password_recovery']);
+              if ($user['role'] === 'student') {
+                  $_SESSION['student_password_fingerprint'] = hash('sha256', $storedPassword);
+              }
 
               if ($user['role'] === 'admin') {
                   $destination = '../warden/dashboard.php';
+              } elseif ((int) $user['password_change_required'] === 1) {
+                  $destination = 'change_temporary_password.php';
               } else {
                   $returnRoomId = $roomId > 0
                       ? $roomId
@@ -135,7 +142,7 @@ require_once __DIR__ . '/../partials/session.php';
                       <a class="forgot-link" href="forgot_password.php<?= htmlspecialchars(auth_room_query($roomId), ENT_QUOTES, 'UTF-8') ?>">Forgot password?</a>
                       <button type="submit" class="btn">Sign in</button>
                   </form>
-                  <p class="auth-switch">Need a student account? <a href="../public/contact.php">Contact the dormitory administrator</a>.</p>
+                  <p class="auth-switch"><a href="signup.php<?= htmlspecialchars(auth_room_query($roomId), ENT_QUOTES, 'UTF-8') ?>">Create Account</a></p>
                   <a class="home-link" href="../index.php">Back to home</a>
               </div>
           </section>
